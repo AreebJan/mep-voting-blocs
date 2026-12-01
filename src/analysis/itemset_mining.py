@@ -10,12 +10,11 @@ rebel factions, group coalitions in term 9 vs term 10, and a check against HowTh
 groups_required_for_majority. Used for RQ2."""
 import numpy as np
 import pandas as pd
-from config import POSITIONS, MIN_PARTY_VOTERS
+from config import POSITIONS, MIN_PARTY_VOTERS, ALL_TERMS
 from algorithms import frequent_itemsets as fi
 
 
 # --- Baskets ----------------------------------------------------------------------------
-# --- Baskets (ready) -------------------------------------------------------------------
 def build_baskets(d, term, level="party", passed_only=False,
                   min_voters=MIN_PARTY_VOTERS, vote_ids=None):
     """Returns (baskets, vote_ids): baskets is a list of frozensets of item names.
@@ -125,11 +124,9 @@ def bucket_sweep(baskets, support, bucket_counts=(101, 1_009, 10_007, 100_003)):
 
 
 # --- Interpreting itemsets: lift, rebel factions, coalitions ----------------------------
-# --- Validation helpers (ready) --------------------------------------------------------
 def to_table(frequent, n_baskets, min_size=2):
-    """Frequent itemsets as a sorted DataFrame with support and lift.
-    lift = support(S) / product of the supports of its items. lift > 1 means the items
-    vote FOR together more often than if each voted independently (the baseline)."""
+    """Frequent itemsets as a DataFrame with support and lift. Lift > 1 means the items
+    are together more often than if they were independent."""
     single = {next(iter(s)): c for s, c in frequent.items() if len(s) == 1}
     rows = []
     for s, c in frequent.items():
@@ -173,14 +170,87 @@ def rebel_pair_summary(baskets, party_group, min_count=30):
     return summary, t
 
 
+# --- 2. Which national-party coalitions win votes? -------------------------------------
+def _far(g):
+    """ID (term 9) and PfE (term 10) are both written FAR so the terms can be compared."""
+    return "FAR" if g in ("ID", "PFE") else g
+
+
+def party_groups(d, term):
+    """The European group each national party sat in for most of its votes in a term."""
+    _, x = _records(d, term)
+    x = x[~x.party.str.endswith(":none")]
+    return x.groupby("party").group.agg(lambda s: s.mode().iloc[0]).map(_far)
+
+
+def winning_party_coalitions(d, support=0.5, max_size=3, terms=(9, 10)):
+    """Our A-priori on the FOR baskets (one per adopted contested vote, items = national
+    parties whose majority voted FOR). A frequent itemset is a coalition of parties that
+    was on the winning side together on at least `support` of the adopted votes.
+
+    Every itemset gets its countries and European groups, so we can count how many
+    winning coalitions cross borders (parties from 2+ countries) and how many cross
+    group lines (parties from 2+ European groups). Returns (itemsets, summary, group_mix):
+    - itemsets:  one row per frequent coalition of 2..max_size parties
+    - summary:   per term and size, how many coalitions and the share crossing borders
+                 and groups
+    - group_mix: per term, which group combinations the largest coalitions come from"""
+    rows = []
+    for term in terms:
+        baskets, _ = build_baskets(d, term, level="party", passed_only=True)
+        frequent, _ = fi.apriori(baskets, support, max_size=max_size)
+        group = party_groups(d, term).to_dict()
+        n = len(baskets)
+        single = {next(iter(s)): c / n for s, c in frequent.items() if len(s) == 1}
+        for s, c in frequent.items():
+            if len(s) < 2:
+                continue
+            parties = sorted(s)
+            countries = {p.split(":")[0] for p in parties}
+            groups = {group.get(p, "NI") for p in parties}
+            rows.append(dict(
+                term=term, size=len(s), support=c / n,
+                lift=(c / n) / np.prod([single[p] for p in parties]),
+                coalition=" + ".join(f"{p} ({group.get(p, 'NI')})" for p in parties),
+                n_countries=len(countries), groups="+".join(sorted(groups)),
+                cross_border=len(countries) > 1, cross_group=len(groups) > 1))
+    itemsets = (pd.DataFrame(rows).sort_values(["term", "size", "support"],
+                                               ascending=[True, True, False])
+                .reset_index(drop=True))
+    summary = (itemsets.groupby(["term", "size"])
+               .agg(coalitions=("support", "size"), cross_border=("cross_border", "mean"),
+                    cross_group=("cross_group", "mean"))
+               .reset_index())
+    largest = itemsets[itemsets["size"] == max_size]
+    group_mix = (largest.groupby(["term", "groups"]).size().rename("coalitions").reset_index())
+    group_mix["share"] = group_mix.coalitions / group_mix.groupby("term").coalitions.transform("sum")
+    group_mix = (group_mix.pivot_table(index="groups", columns="term", values="share", fill_value=0)
+                 .rename(columns=lambda t: f"share_term{t}"))
+    last = f"share_term{max(terms)}"
+    if {9, 10} <= set(terms):
+        group_mix["change"] = group_mix.share_term10 - group_mix.share_term9
+    group_mix = group_mix.sort_values(last, ascending=False).reset_index()
+    return itemsets, summary, group_mix
+
+
+def top_coalitions(itemsets, size=2, top=5):
+    """Most frequent winning coalitions per term that cross borders, and those that
+    also cross group lines."""
+    t = itemsets[itemsets["size"] == size]
+    cols = ["term", "support", "lift", "coalition"]
+    border = t[t.cross_border].groupby("term").head(top)[cols]
+    group = t[t.cross_group].groupby("term").head(top)[cols]
+    return border, group
+
+
 # --- 2. Group-level coalitions ----------------------------------------------------------
-def group_coalitions(d, support=0.3, max_size=4):
+def group_coalitions(d, support=0.3, max_size=4, terms=(9, 10)):
     """Frequent group coalitions on adopted contested votes, found with A-priori in each
     term; then the support of every coalition found is computed in BOTH terms (so a
     coalition below the threshold in one term shows its real support, not 0).
     ID (term 9) and PfE (term 10) are both written FAR so the terms can be compared."""
     baskets, found = {}, set()
-    for term in (9, 10):
+    for term in terms:
         b, _ = build_baskets(d, term, level="group", passed_only=True)
         baskets[term] = [frozenset("FAR" if g in ("ID", "PFE") else g for g in x) for x in b]
         f, _ = fi.apriori(baskets[term], support, max_size=max_size)
@@ -193,23 +263,19 @@ def group_coalitions(d, support=0.3, max_size=4):
             sup = sum(s <= x for x in b) / n
             exp = np.prod([sum(i in x for x in b) / n for i in s])
             row[f"support_term{term}"] = sup
-            row[f"lift_term{term}"] = sup / exp
+            row[f"lift_term{term}"] = sup / exp if exp > 0 else np.nan   # group absent
         rows.append(row)
     t = pd.DataFrame(rows)
-    t["change"] = t.support_term10 - t.support_term9
-    return t.sort_values("change").reset_index(drop=True)
+    if {9, 10} <= set(terms):
+        t["change"] = t.support_term10 - t.support_term9
+        return t.sort_values("change").reset_index(drop=True)
+    return t.sort_values(f"support_term{max(terms)}", ascending=False).reset_index(drop=True)
 
 
 # --- Check against HowTheyVote's answer key ---------------------------------------------
 def required_coalitions(d, term=10):
-    """Answer key: the minimal combinations of groups whose FOR votes a vote needed to
-    pass (HowTheyVote's groups_required_for_majority.csv, available from 2024 only, so
-    term 10 only). Returns how often each combination appears, per vote.
-
-    Suggested comparison: build group-level baskets on the same votes
-    (build_baskets(d, 10, level="group", passed_only=True, vote_ids=<these ids>)) and
-    check that the frequent group itemsets found by apriori/pcy contain the most common
-    required combinations, and with what support."""
+    """How often each combination of groups was needed to pass a vote, from HowTheyVote's
+    groups_required_for_majority.csv (only exists from 2024, so term 10 only)."""
     req = d["required"]
     v = d["votes"]
     ids = set(v.vote_id[(v.term == term) & v.contested & v.passed])
@@ -234,3 +300,27 @@ def validate_against_required(d):
         np.mean([set(c.split("+")) <= x for x in b]) for c in req.required_groups]
     return dict(votes=len(ids), required_rows=len(key),
                 share_required_combos_inside_basket=float(np.mean(inside))), req
+
+
+# --- All five terms (2004-2026) ----------------------------------------------------------
+def baskets_all_terms(d, terms=ALL_TERMS):
+    """Basket sizes per term, and A-priori vs PCY on every term's baskets (the two must
+    find the same itemsets; compare_algorithms asserts it)."""
+    B, party_group, stats = {}, {}, []
+    for t in terms:
+        B[f"FOR, term {t}"] = build_baskets(d, t, level="party", passed_only=True)[0]
+        B[f"rebels, term {t}"], _, party_group[t] = rebel_baskets(d, t)
+    for k, v in B.items():
+        stats.append(dict(basket_set=k, **basket_stats(v)))
+    cmp = pd.concat([
+        compare_algorithms({k: v for k, v in B.items() if k.startswith("FOR")}, [0.5]),
+        compare_algorithms({k: v for k, v in B.items() if k.startswith("rebels")}, [0.01])])
+    return B, party_group, pd.DataFrame(stats), cmp
+
+
+def rebels_by_term(B, party_group, terms=ALL_TERMS):
+    out = []
+    for t in terms:
+        summ, _ = rebel_pair_summary(B[f"rebels, term {t}"], party_group[t])
+        out.append(summ.assign(term=t))
+    return pd.concat(out, ignore_index=True)

@@ -21,11 +21,9 @@ import numpy as np
 
 
 # --- Reference implementation (for TESTS on small data only) ---------------------------
-# --- Reference implementation (for TESTS on small data only) ---------------------------
 def brute_force(baskets, min_support, max_size=3):
-    """Counts every itemset up to max_size in every basket. Correct but exponential:
-    only use it on small toy data to check apriori/pcy.
-    min_support: fraction of baskets (0-1) or absolute count (>= 1)."""
+    """Counts every itemset up to max_size in every basket. Only for testing apriori/pcy
+    on small data, since it's exponential."""
     threshold = _threshold(min_support, len(baskets))
     counts = Counter()
     for b in baskets:
@@ -39,7 +37,6 @@ def _threshold(min_support, n_baskets):
     return min_support * n_baskets if min_support < 1 else min_support
 
 
-# --- Shared building blocks ------------------------------------------------------------
 # --- Shared building blocks ------------------------------------------------------------
 def _encode(baskets):
     """Item names -> integer ids 0..n-1 (sorted by name), baskets -> arrays of ids."""
@@ -58,10 +55,8 @@ def _count_items(encoded, n_items):
 
 def _count_candidates(encoded, candidates, n_items, chunk=256):
     """One pass over the baskets, counting how many baskets contain each candidate.
-
-    candidates: int array (n_candidates x k), each row an itemset of item ids.
-    For a chunk of baskets we build a 0/1 matrix M (baskets x items); a basket contains
-    a candidate if M is 1 in all k of the candidate's columns."""
+    Baskets are handled in chunks as a 0/1 matrix M (baskets x items); a basket contains
+    a candidate if M is 1 in all of the candidate's columns."""
     counts = np.zeros(len(candidates), dtype=np.int64)
     if len(candidates) == 0:
         return counts
@@ -78,12 +73,9 @@ def _count_candidates(encoded, candidates, n_items, chunk=256):
 
 
 def _next_candidates(frequent_prev):
-    """A-priori candidate generation for size k from the frequent itemsets of size k-1.
-
-    Join: two frequent (k-1)-sets (as sorted tuples) that share their first k-2 items
-          give a k-set (e.g. (a,b) + (a,c) -> (a,b,c)).
-    Prune: keep it only if ALL of its (k-1)-subsets are frequent (monotonicity:
-          a set cannot be frequent if one of its subsets is not)."""
+    """Candidates of size k from the frequent itemsets of size k-1.
+    Join two (k-1)-sets that share their first k-2 items, e.g. (a,b) + (a,c) -> (a,b,c),
+    then keep it only if all its (k-1)-subsets are frequent."""
     prev = sorted(frequent_prev)
     prev_set = set(prev)
     by_prefix = {}
@@ -104,7 +96,7 @@ def _levels_from(frequent_k, k, encoded, n_items, threshold, max_size, stats, re
         k += 1
         cands = _next_candidates(frequent_k)
         stats["candidates"][k] = len(cands)
-        stats["memory_bytes"][k] = 4 * len(cands) * (k + 1)   # itemset + count, 4 B each
+        stats["memory_bytes"][k] = 4 * len(cands) * (k + 1)
         if not cands:
             break
         arr = np.array(cands, dtype=np.int64)
@@ -123,21 +115,13 @@ def _decode(result, items):
 
 
 # --- A-priori ---------------------------------------------------------------------------
-# --- A-priori ---------------------------------------------------------------------------
 def apriori(baskets, min_support, max_size=3):
-    """A-priori.
-
-    Input:  baskets (list of sets), min_support (fraction 0-1 or absolute count),
-            max_size (largest itemset size to find).
-    Return: (frequent, stats)
-            frequent: dict {frozenset(itemset): count} for all frequent itemsets of size
-                      1..max_size (same format as brute_force).
-            stats:    candidates counted, frequent itemsets found and memory per pass.
+    """A-priori. min_support is a fraction (0-1) or an absolute count.
+    Returns (frequent, stats), where frequent is {frozenset(itemset): count}.
 
     Pass 1: count single items, keep the frequent ones.
-    Pass 2: candidates = every pair of frequent items (stored like the triangular
-            matrix of the course: one 4-byte counter per pair).
-    Pass k: candidates = k-sets whose (k-1)-subsets are all frequent.
+    Pass 2: every pair of frequent items (triangular matrix, 4 bytes per pair).
+    Pass k: k-sets whose (k-1)-subsets are all frequent.
     """
     t0 = time.perf_counter()
     threshold = _threshold(min_support, len(baskets))
@@ -145,7 +129,6 @@ def apriori(baskets, min_support, max_size=3):
     n_items = len(items)
     stats = dict(candidates={}, frequent={}, memory_bytes={}, passes=1)
 
-    # Pass 1
     item_counts = _count_items(encoded, n_items)
     frequent_items = [i for i in range(n_items) if item_counts[i] >= threshold]
     result = {(i,): int(item_counts[i]) for i in frequent_items}
@@ -153,7 +136,6 @@ def apriori(baskets, min_support, max_size=3):
     stats["frequent"][1] = len(frequent_items)
     stats["memory_bytes"][1] = 4 * n_items
 
-    # Pass 2: all pairs of frequent items (triangular matrix of m*(m-1)/2 counters)
     if max_size >= 2:
         cands = list(combinations(frequent_items, 2))
         stats["candidates"][2] = len(cands)
@@ -164,7 +146,6 @@ def apriori(baskets, min_support, max_size=3):
         result.update({c: int(n) for c, n in zip(cands, counts) if n >= threshold})
         stats["frequent"][2] = len(frequent_pairs)
         stats["passes"] += 1
-        # Passes 3..max_size
         _levels_from(frequent_pairs, 2, encoded, n_items, threshold, max_size, stats, result)
 
     stats["time_s"] = time.perf_counter() - t0
@@ -172,26 +153,21 @@ def apriori(baskets, min_support, max_size=3):
 
 
 # --- PCY --------------------------------------------------------------------------------
-# --- PCY --------------------------------------------------------------------------------
 def _hash_pairs(i, j, n_buckets):
-    """Deterministic hash of item-id pairs (i < j) to a bucket. Large odd multipliers
-    spread consecutive ids over the buckets; ids are fixed by the sorted item names."""
+    """Hashes item-id pairs to a bucket."""
     return (i * 1_000_003 + j * 999_983) % n_buckets
 
 
 def pcy(baskets, min_support, n_buckets=100_003, max_size=2):
-    """PCY (Park-Chen-Yu). Same return format as apriori: (frequent, stats).
+    """PCY (Park-Chen-Yu). Same return format as apriori.
 
-    Pass 1: count single items AND hash every pair of every basket into one of n_buckets
-            buckets, adding 1 to that bucket's counter. This uses memory A-priori leaves
-            idle in pass 1.
-    Between passes: replace the bucket counters by a bitmap, 1 bit per bucket
-            (1 = bucket count >= threshold). A pair in a bucket with bit 0 cannot be
-            frequent, because the whole bucket's count is below the threshold.
-    Pass 2: candidate pairs = both items frequent AND the pair hashes to a frequent
-            bucket. Candidates are stored with their count (12 bytes per pair in the
-            course's "triples" representation), not as a full triangular matrix.
-    Pass 3+: A-priori passes from the frequent pairs.
+    Pass 1: count single items and hash every pair of every basket into a bucket,
+            using the memory A-priori leaves idle in pass 1.
+    Between passes: turn the bucket counts into a bitmap (1 = frequent bucket).
+            A pair in a bucket that isn't frequent can't be frequent itself.
+    Pass 2: count only pairs where both items are frequent and the bucket is frequent,
+            stored as triples (12 bytes per pair) instead of a triangular matrix.
+    Pass 3+: same as A-priori.
     """
     t0 = time.perf_counter()
     threshold = _threshold(min_support, len(baskets))
@@ -200,13 +176,12 @@ def pcy(baskets, min_support, n_buckets=100_003, max_size=2):
     stats = dict(candidates={}, frequent={}, memory_bytes={}, passes=1,
                  n_buckets=n_buckets)
 
-    # Pass 1: item counts + bucket counts
     item_counts = _count_items(encoded, n_items)
     buckets = np.zeros(n_buckets, dtype=np.int64)
     for ids in encoded:
         if len(ids) < 2:
             continue
-        a, b = np.triu_indices(len(ids), k=1)            # every pair in the basket
+        a, b = np.triu_indices(len(ids), k=1)
         np.add.at(buckets, _hash_pairs(ids[a], ids[b], n_buckets), 1)
     frequent_items = [i for i in range(n_items) if item_counts[i] >= threshold]
     result = {(i,): int(item_counts[i]) for i in frequent_items}
@@ -216,12 +191,10 @@ def pcy(baskets, min_support, n_buckets=100_003, max_size=2):
     stats["bucket_counts_bytes"] = 4 * n_buckets
 
     if max_size >= 2:
-        # Between passes: bitmap of frequent buckets
         bitmap = buckets >= threshold
         stats["frequent_bucket_share"] = float(bitmap.mean())
         stats["bitmap_bytes"] = int(np.ceil(n_buckets / 8))
 
-        # Pass 2: candidate pairs must pass BOTH tests
         all_pairs = np.array(list(combinations(frequent_items, 2)), dtype=np.int64).reshape(-1, 2)
         keep = bitmap[_hash_pairs(all_pairs[:, 0], all_pairs[:, 1], n_buckets)]
         cands = all_pairs[keep]

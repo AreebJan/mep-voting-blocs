@@ -11,7 +11,12 @@ from config import POSITIONS
 LEFT_BLOC = ["SD", "GREEN_EFA", "GUE_NGL"]
 
 
-RIGHT_BLOC = ["ECR", "FAR", "ESN"]           # FAR = ID (term 9) or PfE (term 10)
+# Every group to the EPP's right, per term. FAR = ID (term 9) or PfE (term 10). Each term
+# only has its own groups, so one list serves all terms:
+#   2004-09 UEN, IND/DEM, ITS | 2009-14 ECR, EFD | 2014-19 ECR, EFDD, ENF
+#   2019-24 ECR, ID | 2024- ECR, PfE, ESN
+# EFD/EFDD also held Italy's Five Star Movement and IND/DEM some left-wing eurosceptics.
+RIGHT_BLOC = ["ECR", "FAR", "ESN", "UEN", "IND_DEM", "ITS", "EFD", "EFDD", "ENF"]
 
 
 # --- 3. The EPP as pivot ----------------------------------------------------------------
@@ -52,14 +57,13 @@ def epp_pivot(d):
     by_term = pd.concat({k: v.groupby("term").apply(summarise, include_groups=False)
                          for k, v in subsets.items()}, names=["subset"]).reset_index()
     by_half = s.groupby("half").apply(summarise, include_groups=False).reset_index()
-    by_half["term"] = np.where(by_half.half >= "2024-H2", 10, 9)
+    by_half["term"] = by_half.half.map(s.groupby("half").term.agg(lambda x: x.mode().iloc[0]))
     return by_term, by_half
 
 
-def voting_power(d):
-    """Share of contested votes whose result (FOR vs AGAINST, simple majority) would flip
-    if one group's MEPs all switched sides. Simplification: abstentions and special
-    majorities are ignored."""
+def voting_power(d, terms=(9, 10)):
+    """Share of contested votes that would flip (FOR/AGAINST majority) if one group switched sides,
+    ignoring abstentions and special majorities."""
     _, n_for, n_against, meta = _group_majorities(d)
     tot_for, tot_against = n_for.sum(axis=1), n_against.sum(axis=1)
     passed = tot_for > tot_against
@@ -70,7 +74,7 @@ def voting_power(d):
         f2 = tot_for - n_for[g] + n_against[g]
         a2 = tot_against - n_against[g] + n_for[g]
         flipped = (f2 > a2) != passed
-        for term in (9, 10):
+        for term in terms:
             ids = meta.index[meta.term == term].intersection(flipped.index)
             members = n_for.loc[ids, g] + n_against.loc[ids, g]
             if members.mean() > 0:
@@ -80,3 +84,12 @@ def voting_power(d):
                                  values=["pivotal_share", "mean_voting_members"])
     t.columns = [f"{name}_term{term}" for name, term in t.columns]
     return t.reset_index()
+
+
+def epp_pivot_all_terms(d):
+    """epp_pivot on all terms, without EP6 legislation (COD): its VoteWatch file gives
+    the procedure type for only ~21% of votes."""
+    by_term, by_half = epp_pivot(d)
+    cod = by_term.subset == "legislation (COD)"
+    by_term = by_term[~(cod & (by_term.term == 6))].reset_index(drop=True)
+    return by_term, by_half

@@ -5,18 +5,19 @@ algorithms/svd.py."""
 import numpy as np
 import pandas as pd
 from sklearn.metrics import silhouette_score
+from config import POSITIONS, EXTREMES
 from algorithms.svd import ideal_points
 
 
 def separation(coords, lab, n_perm=100, seed=0, exclude_ni=True):
-    """Silhouette of the 2D map by group / country / national party, with a shuffled-label
-    baseline. Silhouette: +1 = tight separate clusters, 0 = overlapping, <0 = mixed up."""
+    """Silhouette of the map by group, country and party, against shuffled labels.
+    +1 = clearly separate clusters, 0 = overlapping, below 0 = mixed up."""
     mask = (lab.group != "NI").to_numpy() if exclude_ni else np.ones(len(lab), bool)
     rng = np.random.default_rng(seed)
     rows = []
     for col in ["group", "country", "party"]:
         y = lab[col].to_numpy()[mask]
-        # silhouette needs >= 2 members per label; singleton parties are dropped
+        # silhouette needs at least 2 members per label
         vc = pd.Series(y).value_counts()
         keep = np.isin(y, vc[vc >= 2].index)
         x, y = coords[mask][keep], y[keep]
@@ -35,10 +36,9 @@ def group_centres(coords, lab):
 
 
 def arch_check(coords):
-    """Is dimension 2 just a curve of dimension 1 (the 'arch' or 'horseshoe' artefact
-    that SVD/PCA produce when the data really lie along ONE gradient)? Returns the R^2 of
-    dim 2 explained by a straight line and by a parabola in dim 1. A high quadratic R^2
-    means the bend in the map is mostly the artefact, not a real second dimension."""
+    """Checks if dimension 2 is just the horseshoe artefact of SVD: R^2 of dim 2 from a
+    line and from a parabola in dim 1. A high quadratic R^2 means the bend isn't a real
+    second dimension."""
     x, y = coords[:, 0], coords[:, 1]
     out = {}
     for degree, name in [(1, "R2_linear"), (2, "R2_quadratic")]:
@@ -49,9 +49,8 @@ def arch_check(coords):
 
 
 def extremes_co_opposition(d, term):
-    """Do the far left (The Left) and the far right (ID / PfE) vote together against the
-    centre? On votes where EPP, S&D and Renew majorities are on the same side, compare
-    how often BOTH extremes oppose them with what independence would predict."""
+    """On votes where EPP, S&D and Renew agree, how often do The Left and the far right
+    both vote against them, compared to if they were independent?"""
     from config import POSITIONS
     V, mv = d["votes"], d["member_votes"]
     v = V[(V.term == term) & V.contested]
@@ -73,10 +72,36 @@ def extremes_co_opposition(d, term):
                 left_far_right_majority_agreement=agree)
 
 
+def extremes_by_term(d, term, extremes=EXTREMES):
+    """extremes_co_opposition with the centre and far right of each term. On
+    votes where the centre groups agree, how often do The Left and the far right both
+    vote against them, compared to if they were independent?"""
+    centre, far = extremes[term]
+    V, mv = d["votes"], d["member_votes"]
+    v = V[(V.term == term) & V.contested]
+    x = mv[mv.vote_id.isin(v.vote_id) & mv.position.isin(POSITIONS)]
+    x = pd.DataFrame({"vote_id": x.vote_id.to_numpy(), "group": x.group_code.astype(str).to_numpy(),
+                      "pos": np.where(x.position.to_numpy() == "FOR", 1, -1)})
+    net = x.groupby(["vote_id", "group"]).pos.sum().unstack(fill_value=0)
+    m = np.sign(net)
+    farm = np.sign(net[[g for g in far if g in net]].sum(axis=1))
+    unity = (m[centre].nunique(axis=1) == 1) & (m[centre[0]] != 0)
+    c, f = m[unity], farm[unity]
+    left_opp = (c.GUE_NGL == -c[centre[0]]).mean()
+    right_opp = (f == -c[centre[0]]).mean()
+    both = ((c.GUE_NGL == -c[centre[0]]) & (f == -c[centre[0]])).mean()
+    agree = ((m.GUE_NGL == farm) & (m.GUE_NGL != 0)).sum() / ((m.GUE_NGL != 0) & (farm != 0)).sum()
+    return dict(term=term, centre="+".join(centre), far_right="+".join(far),
+                centre_united_share=unity.mean(), left_opposes=left_opp,
+                far_right_opposes=right_opp, both_oppose=both,
+                both_if_independent=left_opp * right_opp,
+                ratio_to_independent=both / (left_opp * right_opp),
+                left_far_right_majority_agreement=agree)
+
+
 def dimensionality_over_time(d, n_votes=500, min_votes=200, reps=5, seed=0):
-    """Share of voting variance on the first SVD dimension per half-year. Every window
-    uses the same number of randomly drawn contested votes (n_votes, repeated reps
-    times), so windows with more votes are not favoured."""
+    """Share of variance on the first SVD dimension per half-year. Each window uses the
+    same number of random votes, so windows with more votes aren't favoured."""
     from config import POSITIONS
     from analysis.agreement_graph import vote_matrix
     V, mv = d["votes"], d["member_votes"]

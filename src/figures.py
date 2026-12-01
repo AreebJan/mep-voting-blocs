@@ -1,20 +1,26 @@
 """Report figures (static PNG, 300 dpi). Each group keeps the same colour in every figure
-and both terms; group names are written on the plots so colour is never the only cue."""
+and every term; group names are written on the plots so colour is never the only cue."""
 import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from config import ALL_TERMS, TERM_NAMES
 
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 GROUP_COLOURS = {
     "EPP": "#257de0", "SD": "#ec4647", "RENEW": "#f2a600", "GREEN_EFA": "#008a17",
     "GUE_NGL": "#ee7fac", "ECR": "#00b894", "ID": "#6a4ce2", "PFE": "#6a4ce2",
     "ESN": "#f47230", "NI": "#9c9c9c",
+    # groups that only exist before 2019, coloured like their closest successor
+    "ALDE": "#f2a600", "ENF": "#6a4ce2", "EFDD": "#8c6d31", "EFD": "#8c6d31",
+    "IND_DEM": "#a0785a", "UEN": "#b07aa1", "ITS": "#4b3b8f",
 }
 GROUP_NAMES = {"EPP": "EPP", "SD": "S&D", "RENEW": "Renew", "GREEN_EFA": "Greens/EFA",
                "GUE_NGL": "The Left", "ECR": "ECR", "ID": "ID", "PFE": "PfE",
-               "ESN": "ESN", "NI": "Non-attached"}
+               "ESN": "ESN", "NI": "Non-attached",
+               "ALDE": "ALDE", "ENF": "ENF", "EFDD": "EFDD", "EFD": "EFD",
+               "IND_DEM": "IND/DEM", "UEN": "UEN", "ITS": "ITS"}
 LABEL_COLOURS = {"group": "#257de0", "country": "#f47230", "party": "#00b894"}
 LABEL_NAMES = {"group": "European group", "country": "Country", "party": "National party"}
 
@@ -83,9 +89,10 @@ def resolution_sweep(sweeps, path=None):
 
 def policy_areas(tables, path=None):
     """tables: {term: DataFrame from community_detection.policy_areas}; dot plot, AMI group vs country."""
-    fig, axes = plt.subplots(1, len(tables), figsize=(3.6 * len(tables), 2.8), sharey=True)
     tables = {k: v for k, v in tables.items()}
     all_labels = sorted(set().union(*[set(t.label) for t in tables.values()]))
+    height = max(2.8, 0.2 * len(all_labels) + 1)
+    fig, axes = plt.subplots(1, len(tables), figsize=(3.6 * len(tables), height), sharey=True)
     ypos = {lbl: i for i, lbl in enumerate(all_labels)}
     for ax, (term, t) in zip(np.atleast_1d(axes), tables.items()):
         t = t[~t.skipped.astype(bool)]
@@ -111,7 +118,8 @@ def policy_areas(tables, path=None):
 
 def splits(tables, path=None):
     """tables: {term: DataFrame from community_detection.splits_follow_nationality}"""
-    order = [g for g in ["GUE_NGL", "GREEN_EFA", "SD", "RENEW", "EPP", "ECR", "ID", "PFE", "ESN"]
+    order = [g for g in ["GUE_NGL", "GREEN_EFA", "SD", "ALDE", "RENEW", "EPP", "UEN", "ECR",
+                         "IND_DEM", "EFD", "EFDD", "ITS", "ENF", "ID", "PFE", "ESN"]
              if any(g in set(t.group) for t in tables.values())]
     y_of = {g: i for i, g in enumerate(order[::-1])}
     fig, axes = plt.subplots(1, len(tables), figsize=(3.6 * len(tables), 2.8), sharey=True)
@@ -240,3 +248,168 @@ def dimensionality(by_half, path=None):
     ax.set_ylabel("Variance on dimension 1")
     ax.set_title("How one-dimensional is voting?", loc="left")
     _save(fig, path)
+
+
+def winning_coalitions(mix, top=10, path=None):
+    """mix: group_mix from rq2.winning_party_coalitions. Which European groups the
+    frequent winning party coalitions (largest size) come from, term 9 vs term 10."""
+    m = mix.head(top).iloc[::-1]
+    names = {**GROUP_NAMES, "FAR": "ID/PfE"}
+    labels = [" + ".join(names.get(g, g) for g in s.split("+")) for s in m.groups]
+    y = np.arange(len(m))
+    fig, ax = plt.subplots(figsize=(6.2, 0.32 * len(m) + 1.2))
+    ax.barh(y + 0.2, m.share_term9, height=0.38, color="#b9d3f2", label="2019-24")
+    ax.barh(y - 0.2, m.share_term10, height=0.38, color="#257de0", label="2024-26")
+    ax.set_yticks(y, labels, fontsize=8)
+    ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
+    ax.set_xlabel("Share of frequent winning party coalitions (3 parties)")
+    ax.set_title("Which groups the winning national-party coalitions come from", loc="left")
+    ax.grid(axis="y", visible=False)
+    ax.legend(loc="lower right", fontsize=8)
+    return _save(fig, path)
+
+
+# --- All five terms (2004-2026) ----------------------------------------------------------
+PAIR_ORDER = [("same group, same national party", "Same group,\nsame party"),
+              ("same group, different country", "Same group,\ndifferent country"),
+              ("different group, same country", "Different group,\nsame country"),
+              ("different group, different country (baseline)", "Different group,\ndifferent country")]
+
+
+def communities_over_terms(main, pairs, path=None):
+    """Five terms. Left: AMI of the communities with group / party / country per term. Right: mean
+    agreement of MEP pairs by what they share, per term."""
+    import matplotlib.pyplot as plt
+    x = np.arange(len(ALL_TERMS))
+    fig, (a, b) = plt.subplots(1, 2, figsize=(10, 3.4), gridspec_kw={"width_ratios": [1, 1.6]})
+    for col in ["group", "party", "country"]:
+        y = [main[(main.term == t) & (main.label == col)].AMI.iloc[0] for t in ALL_TERMS]
+        a.plot(x, y, color=LABEL_COLOURS[col], lw=2, marker="o", ms=5)
+        a.annotate(LABEL_NAMES[col], (x[-1], y[-1]), xytext=(6, 0),
+                   textcoords="offset points", va="center", fontsize=8, color=INK2,
+                   annotation_clip=False)
+    a.axvline(2.5, color=AXIS, lw=0.8, ls="--")
+    a.text(2.5, 0.97, " HowTheyVote →", fontsize=7, color=INK2, va="top")
+    a.text(2.5, 0.97, "VoteWatch ", fontsize=7, color=INK2, va="top", ha="right")
+    a.set_xticks(x, [TERM_NAMES[t] for t in ALL_TERMS], fontsize=8)
+    a.set_ylim(0, 1); a.set_xlim(-0.3, len(ALL_TERMS) - 0.3)
+    a.set_ylabel("AMI with label (0 = chance)")
+    a.set_title("Which label do the voting communities follow?", loc="left")
+    width = 0.8 / len(ALL_TERMS)
+    shades = ["#dbe8f8", "#b9d3f2", "#8bb8ec", "#5797e4", "#257de0"]
+    for i, t in enumerate(ALL_TERMS):
+        p = pairs[pairs.term == t].set_index("pair_type").mean_agreement
+        vals = [p.get(k, np.nan) for k, _ in PAIR_ORDER]
+        b.bar(np.arange(len(PAIR_ORDER)) + (i - (len(ALL_TERMS) - 1) / 2) * width, vals,
+              width=width * 0.95, color=shades[i], label=TERM_NAMES[t])
+    b.set_xticks(np.arange(len(PAIR_ORDER)), [lbl for _, lbl in PAIR_ORDER], fontsize=7.5)
+    b.set_ylim(0.4, 1.09); b.set_yticks(np.arange(0.4, 1.01, 0.1))
+    b.set_ylabel("Mean agreement of MEP pairs")
+    b.set_title("How often two MEPs vote the same way", loc="left")
+    b.legend(ncol=len(ALL_TERMS), fontsize=7, loc="upper right")
+    return _save(fig, path)
+
+
+def coalitions_over_terms(win_summary, pivot, power, path=None):
+    """Left: share of winning party pairs that cross group lines. Middle: when left and
+    right disagree, how often the EPP sides with the right, and how often the right wins
+    with / without it. Right: share of contested votes each group could flip alone."""
+    import matplotlib.pyplot as plt
+    x = np.arange(len(ALL_TERMS))
+    names = [TERM_NAMES[t] for t in ALL_TERMS]
+    fig, (a, b, c) = plt.subplots(1, 3, figsize=(13, 3.6))
+
+    w = win_summary[win_summary["size"] == 2].set_index("term").reindex(ALL_TERMS)
+    a.plot(x, w.cross_group, color=GROUP_COLOURS["EPP"], lw=2, marker="o", ms=5)
+    a.set_ylim(0, 1)
+    a.set_title("Winning party pairs that cross\ngroup lines", loc="left")
+    a.set_ylabel("Share of frequent winning pairs")
+
+    p = pivot[pivot.subset == "all contested votes"].set_index("term").reindex(ALL_TERMS)
+    for col, lab, colour in [("epp_with_right", "EPP sides\nwith right", INK),
+                             ("right_wins_when_epp_joins", "Right wins,\nEPP with it",
+                              GROUP_COLOURS["ECR"]),
+                             ("right_wins_when_epp_against", "Right wins,\nEPP against",
+                              GROUP_COLOURS["SD"])]:
+        b.plot(x, p[col], lw=2, marker="o", ms=5, color=colour)
+        b.annotate(lab, (x[-1], p[col].iloc[-1]), xytext=(6, 0), textcoords="offset points",
+                   va="center", fontsize=7, color=INK2, annotation_clip=False)
+    b.set_ylim(-0.02, 1)
+    b.set_title("Left and right blocs disagree:\nthe EPP decides", loc="left")
+    b.set_ylabel("Share of those votes")
+
+    pw = power.set_index("group")
+    lines = {"EPP": ["EPP"], "S&D": ["SD"], "ALDE / Renew": ["ALDE", "RENEW"],
+             "Greens/EFA": ["GREEN_EFA"], "ECR": ["ECR"]}
+    colours = {"EPP": "EPP", "S&D": "SD", "ALDE / Renew": "RENEW", "Greens/EFA": "GREEN_EFA",
+               "ECR": "ECR"}
+    ends = {}
+    for lab, gs in lines.items():
+        y = []
+        for t in ALL_TERMS:
+            vals = [pw.loc[g, f"pivotal_share_term{t}"] for g in gs
+                    if g in pw.index and pd.notna(pw.loc[g, f"pivotal_share_term{t}"])]
+            y.append(vals[0] if vals else np.nan)
+        y = np.array(y)
+        ok = ~np.isnan(y)
+        c.plot(x[ok], y[ok], lw=2, marker="o", ms=5, color=GROUP_COLOURS[colours[lab]])
+        ends[lab] = y[ok][-1]
+    for (lab, y_end), y_lab in zip(ends.items(), _spread(list(ends.values()), 0.035)):
+        c.annotate(lab, (x[-1], y_end), xytext=(x[-1] + 0.15, y_lab), textcoords="data",
+                   va="center", fontsize=7, color=INK2, annotation_clip=False)
+    c.set_ylim(0, None)
+    c.set_title("Votes a group could flip by\nswitching sides alone", loc="left")
+    c.set_ylabel("Share of contested votes")
+    for ax in (a, b, c):
+        ax.set_xticks(x, names, fontsize=7.5, rotation=0)
+        ax.set_xlim(-0.3, len(ALL_TERMS) - 0.3)
+        ax.axvline(2.5, color=AXIS, lw=0.8, ls="--")
+    return _save(fig, path)
+
+
+def switchers_over_terms(terms_table, path=None):
+    """AUC per term with its cluster-bootstrap 95% CI; 0.5 = switchers vote like stayers."""
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), sharey=True)
+    titles = {"leave": "Leavers: disloyal to their group before leaving?",
+              "join": "Joiners: already voting with their future group?"}
+    x = np.arange(len(ALL_TERMS))
+    for ax, test in zip(axes, ["leave", "join"]):
+        t = terms_table[terms_table.test == test].set_index("term").reindex(ALL_TERMS)
+        ok = t.AUC.notna().to_numpy()
+        ax.axhline(0.5, color=INK2, lw=0.8, ls=":")
+        ax.errorbar(x[ok], t.AUC[ok], yerr=[t.AUC[ok] - t.CI_low[ok], t.CI_high[ok] - t.AUC[ok]],
+                    fmt="o", color=GROUP_COLOURS["EPP"], capsize=3, lw=1.5, ms=6)
+        for xi, (auc, n) in enumerate(zip(t.AUC, t.events)):
+            if pd.notna(auc):
+                ax.annotate(f"n={int(n)}", (xi, 0.02), ha="center", fontsize=7, color=INK2)
+        ax.set_xticks(x, [TERM_NAMES[s] for s in ALL_TERMS], fontsize=8)
+        ax.set_xlim(-0.5, len(ALL_TERMS) - 0.5)
+        ax.axvline(2.5, color=AXIS, lw=0.8, ls="--")
+        ax.set_ylim(0, 1)
+        ax.set_title(titles[test], loc="left")
+    axes[0].set_ylabel("AUC vs stayers (0.5 = no difference)")
+    return _save(fig, path)
+
+
+def dimensionality_over_terms(dims, path=None):
+    import matplotlib.pyplot as plt
+    h = dims.dropna(subset=["dim1_share"]).reset_index(drop=True)
+    fig, ax = plt.subplots(figsize=(9, 3))
+    x = np.arange(len(h))
+    ax.errorbar(x, h.dim1_share, yerr=2 * h.dim1_sd, color=GROUP_COLOURS["EPP"], lw=2,
+                marker="o", ms=3.5, capsize=0)
+    for t in ALL_TERMS[1:]:
+        first = np.argmax(h.term.to_numpy() == t)
+        ax.axvline(first - 0.5, color=AXIS, lw=0.8, ls="--")
+    for t in ALL_TERMS:
+        idx = np.where(h.term.to_numpy() == t)[0]
+        if len(idx):
+            ax.text(idx.mean(), 0.53, TERM_NAMES[t], ha="center", fontsize=7.5,
+                    color=INK2)
+    ax.set_xticks(x[::2]); ax.set_xticklabels(h.half[::2], rotation=45, ha="right", fontsize=7)
+    ax.set_ylim(0.15, 0.55)
+    ax.set_ylabel("Variance on dimension 1")
+    ax.set_title("How one-dimensional is voting? (500 random contested votes per half-year)",
+                 loc="left")
+    return _save(fig, path)

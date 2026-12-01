@@ -7,7 +7,7 @@ import time
 import numpy as np
 import pandas as pd
 import networkx as nx
-from config import SEEDS, GAMMA, N_PERMUTATIONS, MIN_VOTES_POLICY
+from config import SEEDS, GAMMA, N_PERMUTATIONS, MIN_VOTES_POLICY, ALL_TERMS, TERM_NAMES
 from algorithms.louvain import louvain_from_scratch, modularity
 from analysis.evaluation import compare, label_modularity, nx_partition, nmi, ami
 from analysis.agreement_graph import build_term_graph, knn_graph
@@ -143,18 +143,53 @@ def policy_areas(d, term, min_votes=MIN_VOTES_POLICY, seeds=SEEDS[:5]):
 
 # --- Robustness ------------------------------------------------------------------------
 def robustness(g, ks=(10, 15, 25), seeds=SEEDS[:5]):
-    """Same analysis with a different number of neighbours, and with NI excluded.
-    Reuses the term's agreement matrix; only the kNN graph is rebuilt."""
+    """Same analysis with a different number of neighbours, and with the non-attached
+    (NI) MEPs removed BEFORE clustering: their rows and columns are dropped from the
+    agreement matrix, the kNN graph is rebuilt and Louvain is rerun, so NI MEPs can no
+    longer shape anyone's neighbours or communities. Reuses the term's agreement matrix."""
     rows = []
-    lab = g["labels"]
-    for k in ks:
-        W = knn_graph(g["agree"], k=k)
-        comm, runs, Q = best_of_seeds(W, seeds=seeds)
-        for name, mask in [("all MEPs", np.ones(len(lab), bool)),
-                           ("NI excluded", (lab.group != "NI").to_numpy())]:
+    lab = g["labels"].reset_index(drop=True)
+    for name, mask in [("all MEPs", np.ones(len(lab), bool)),
+                       ("NI removed before clustering", (lab.group != "NI").to_numpy())]:
+        agree, l = g["agree"][mask][:, mask], lab[mask].reset_index(drop=True)
+        for k in ks:
+            W = knn_graph(agree, k=k)
+            comm, runs, Q = best_of_seeds(W, seeds=seeds)
             rows.append(dict(k=k, subset=name, n_meps=int(mask.sum()),
                              n_communities=int(comm.max() + 1), Q=modularity(W, comm),
-                             **{f"AMI_{c}": ami(lab[c][mask], comm[mask]) for c in LABELS},
-                             **{f"ARI_{c}": compare(lab[c][mask], comm[mask], n_perm=1)["ARI"]
+                             **{f"AMI_{c}": ami(l[c], comm) for c in LABELS},
+                             **{f"ARI_{c}": compare(l[c], comm, n_perm=1)["ARI"]
                                 for c in LABELS}))
+    return pd.DataFrame(rows).sort_values("k", kind="stable").reset_index(drop=True)
+
+
+# --- All five terms (2004-2026) ----------------------------------------------------------
+def all_terms_summary(main, pairs, sep, arch, splits, terms=ALL_TERMS):
+    """One column per term: communities, AMI with each label, pair agreement, the
+    within-group splits and the SVD map (the five-term overview table)."""
+    rows = {}
+    for t in terms:
+        m, p = main[main.term == t].set_index("label"), pairs[pairs.term == t].set_index("pair_type")
+        s, a = sep[sep.term == t].set_index("label"), arch[arch.term == t].iloc[0]
+        sp = splits[(splits.term == t) & (splits.group == "ALL (pooled)")].iloc[0]
+        rows[TERM_NAMES[t]] = {
+            "MEPs / contested votes": f"{m.n_meps.iloc[0]} / {m.n_votes.iloc[0]}",
+            "communities found (Louvain)": int(m.n_communities.iloc[0]),
+            "modularity": m.Q_louvain.iloc[0],
+            "AMI with European group": m.AMI["group"],
+            "AMI with national party": m.AMI["party"],
+            "AMI with country": m.AMI["country"],
+            "agreement: same group, same party": p.mean_agreement["same group, same national party"],
+            "agreement: same group, different country": p.mean_agreement["same group, different country"],
+            "agreement: different group, same country": p.mean_agreement["different group, same country"],
+            "agreement: baseline (different group and country)":
+                p.mean_agreement["different group, different country (baseline)"],
+            "within-group splits: together, same party": sp.together_same_party,
+            "within-group splits: together, different party": sp.together_different_party,
+            "SVD map: variance on dimension 1": s.explained_dim1.iloc[0],
+            "SVD map: variance on dimension 2": s.explained_dim2.iloc[0],
+            "SVD map: dim 2 explained by a curve of dim 1 (R2)": a.R2_quadratic,
+            "SVD map: silhouette by group": s.silhouette["group"],
+            "SVD map: silhouette by country": s.silhouette["country"],
+        }
     return pd.DataFrame(rows)
