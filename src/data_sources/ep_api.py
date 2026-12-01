@@ -1,36 +1,48 @@
-"""Fetches the dated political-group (and national-party) history of every MEP in the
-VoteWatch files (terms 6-8) from the European Parliament's open-data API.
+"""Dated political-group and national-party memberships of every MEP from 2004 to now,
+from the European Parliament's Open Data API (https://data.europarl.europa.eu, CC BY 4.0).
 
-Run once from the repo root:   python src/prepare_data.py group-history
-Needs data/raw/countries.csv.gz (python src/prepare_data.py download). Takes ~10 min on the
-first run; API responses are cached in data/raw/ep_api/, so reruns only fetch what is
-missing.
+Covers the MEPs in the VoteWatch files (EP6-EP9) and in HowTheyVote (members.csv.gz).
+Run once from the repo root (needs internet; ~20 min the first time, then cached in
+data/raw/ep_api/, so reruns only fetch what is missing):
+    python src/prepare_data.py group-history
 
 Writes
 - data/raw/ep_group_history.csv   member_id, kind, org_id, org_label, start_date, end_date
-- data/raw/votewatch_ep7_ids.csv  VoteWatch EP7 row number -> EP website ID
+                                  (kind = EU_POLITICAL_GROUP or NATIONAL_POLITICAL_GROUP)
+- data/raw/ep_citizenship.csv     member_id, citizenship (ISO-3), used to check the EP7 names
+- data/raw/votewatch_ep7_ids.csv  VoteWatch EP7 row number -> EP ID, and how it was matched
 
-Why: the VoteWatch files store one group per MEP with no dates, so group switchers'
-earlier votes are credited to the wrong group (see data_sources/votewatch.py).
+Also reads them back: load_history() and on_date() give each MEP's group or party on a
+given day (used by data_sources/votewatch.py and verify_merged.py).
 """
 import json
 import ssl
 import time
 import unicodedata
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 
-import certifi
 import pandas as pd
 from paths import RAW
-from config import EP_API, VW_TERMS, VW_COUNTRY_ALIASES, VW_EP7_MANUAL_IDS
-from data_sources.votewatch import read_meta, EP7_IDS, HISTORY
+from config import EP_API, VW_TERMS, VOTEWATCH_DIR, VW_COUNTRY_ALIASES, VW_EP7_MANUAL_IDS
 
 CACHE = RAW / "ep_api"
+HISTORY = RAW / "ep_group_history.csv"
+CITIZENSHIP = RAW / "ep_citizenship.csv"
+EP7_IDS = RAW / "votewatch_ep7_ids.csv"
 KINDS = ("EU_POLITICAL_GROUP", "NATIONAL_POLITICAL_GROUP")
-# python.org Python on macOS ships without root certificates, so use certifi's bundle
-SSL = ssl.create_default_context(cafile=certifi.where())
-PAUSE = 0.3   # seconds between requests; the API returns HTTP 429 when hit faster
+PAUSE = 0.3   # seconds between requests; the API answers HTTP 429 when hit faster
+
+
+def _ssl():
+    # python.org Python on macOS ships without root certificates; use certifi if present
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+SSL = _ssl()
 
 
 def get_json(path, cache_file):
@@ -48,12 +60,28 @@ def get_json(path, cache_file):
         except Exception as e:
             if attempt == 7:
                 raise RuntimeError(f"{url}: {e}")
-            # The API rate-limits (HTTP 429); wait as long as it asks, else back off
             wait = getattr(e, "headers", None) and e.headers.get("Retry-After")
             time.sleep(int(wait) if wait and str(wait).isdigit() else 5 * 2 ** attempt)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(json.dumps(data))
     return data
+
+
+def read_meta(term):
+    """Only the MEP columns of a VoteWatch RCV workbook (fast)."""
+    import openpyxl
+    path = RAW / VOTEWATCH_DIR / VW_TERMS[term]["rcv"]
+    ws = openpyxl.load_workbook(path, read_only=True).worksheets[0]
+    rows = list(ws.iter_rows(max_col=11, values_only=True))
+    rows = rows[1:] if term == 6 else rows   # EP6: junk header row above the real one
+    df = pd.DataFrame(rows[1:], columns=[str(c) for c in rows[0]])
+    df = df[df.iloc[:, 0].notna() & (df.iloc[:, 0].astype(str).str.strip() != "")]
+    return pd.DataFrame({
+        "id": df.iloc[:, 0].astype(str).str.strip().astype(int).to_numpy(),
+        "first_name": df["Fname"].astype(str).str.strip().to_numpy(),
+        "last_name": df["Lname"].astype(str).str.strip().to_numpy(),
+        "country": df["Country"].astype(str).str.strip().to_numpy(),
+    })
 
 
 def norm(s):
@@ -67,7 +95,7 @@ def norm(s):
 def match_ep7(meta):
     """EP7's file numbers MEPs 1..853 instead of using EP IDs, so match them by name to
     the EP's list of term-7 MEPs: first full name, then surname + first given name, then
-    surname alone if it is unique."""
+    surname alone if it is unique, then surname variants, then the manual list."""
     api = pd.DataFrame(get_json("meps?parliamentary-term=7&offset=0&limit=2000",
                                 CACHE / "term7_meps.json")["data"])
     api["member_id"] = api.identifier.astype(int)
@@ -86,10 +114,8 @@ def match_ep7(meta):
         meta.loc[todo & meta.member_id.notna(), "how"] = key
 
     # Surname variants (extra/married surname, particle, transliteration), e.g. VoteWatch
-    # "Alexander ALVARO" = EP "Alexander Nuno PICKART ALVARO", "Valdemar TOMAŠEVSKI" =
-    # "Waldemar TOMASZEWSKI": first given name agrees on letters 1-4 or 2-5 (V/Waldemar) and
-    # one surname contains the other or both start with the same 5 letters. Only taken
-    # if exactly one EP MEP qualifies.
+    # "Alexander ALVARO" = EP "Alexander Nuno PICKART ALVARO". Taken only if exactly one
+    # EP MEP qualifies.
     def similar(a, b):
         return a in b or b in a or a[:5] == b[:5]
     for i in meta.index[meta.member_id.isna()]:
@@ -128,36 +154,58 @@ def main():
           f"unmatched: {m7.member_id.isna().sum()} {m7.last_name[m7.member_id.isna()].tolist()}")
     metas[7] = m7.assign(id=m7.member_id).dropna(subset=["id"])
 
-    want = []   # (member_id, expected ISO-3 country)
+    want = []   # (member_id, expected ISO-3 country, term)
     for t, meta in metas.items():
         iso = meta.country.replace(VW_COUNTRY_ALIASES).map(countries)
         want += list(zip(meta.id.astype(int), iso, [t] * len(meta)))
-    ids = sorted({w[0] for w in want})
-    print(f"fetching {len(ids)} MEPs from {EP_API} ...")
-    with ThreadPoolExecutor(1) as pool:
-        meps = list(pool.map(lambda i: get_json(f"meps/{i}", CACHE / "meps" / f"{i}.json"),
-                             ids))
+    htv = pd.read_csv(RAW / "members.csv.gz", usecols=["id", "country_code"])
+    want += list(zip(htv.id, htv.country_code, ["htv"] * len(htv)))
+    ids = sorted({int(w[0]) for w in want})
+    todo = sum(not (CACHE / "meps" / f"{i}.json").exists() for i in ids)
+    print(f"{len(ids)} MEPs, {todo} not cached yet; fetching from {EP_API} ...")
     rows, citizenship = [], {}
-    for i, data in zip(ids, meps):
+    for n, i in enumerate(ids, 1):
+        data = get_json(f"meps/{i}", CACHE / "meps" / f"{i}.json")
         r, c = parse(data["data"][0])
         rows += r
         citizenship[i] = c
+        if n % 200 == 0:
+            print(f"  {n}/{len(ids)}")
     hist = pd.DataFrame(rows)
 
-    # Check matches by nationality. A mismatch is either a wrong EP7 name match or an MEP
-    # elected in a country other than their citizenship (rare but real).
-    bad = [(t, i, c, citizenship.get(i)) for i, c, t in want if citizenship.get(i) != c]
-    print(f"VoteWatch country != EP citizenship: {len(bad)} {bad[:20]}")
+    # A country mismatch is either a wrong EP7 name match or an MEP elected in a country
+    # other than their citizenship (rare but real)
+    bad = sorted({(t, i, c, citizenship.get(i)) for i, c, t in want if citizenship.get(i) != c},
+                 key=str)
+    print(f"source country != EP citizenship: {len(bad)} {bad[:20]}")
 
     orgs = sorted(hist.org_id.unique())
-    with ThreadPoolExecutor(1) as pool:
-        labels = list(pool.map(
-            lambda o: get_json(f"corporate-bodies/{o}", CACHE / "orgs" / f"{o}.json")
-            ["data"][0].get("label"), orgs))
+    labels = [get_json(f"corporate-bodies/{o}", CACHE / "orgs" / f"{o}.json")["data"][0]
+              .get("label") for o in orgs]
     hist["org_label"] = hist.org_id.map(dict(zip(orgs, labels)))
     hist = hist[["member_id", "kind", "org_id", "org_label", "start_date", "end_date"]]
     hist.sort_values(["member_id", "kind", "start_date"]).to_csv(HISTORY, index=False)
+    pd.Series(citizenship, name="citizenship").rename_axis("member_id").reset_index().to_csv(
+        CITIZENSHIP, index=False)
     m7[["id", "member_id", "how"]].rename(columns={"id": "vw_id"}).dropna(
         subset=["member_id"]).to_csv(EP7_IDS, index=False)
-    print(f"wrote {HISTORY.name}: {len(hist):,} memberships, "
-          f"group labels: {sorted(hist[hist.kind == KINDS[0]].org_label.unique())}")
+    print(f"wrote {HISTORY.name}: {len(hist):,} memberships of {hist.member_id.nunique()} MEPs")
+
+
+# --- Reading the history back -----------------------------------------------------------
+def load_history():
+    h = pd.read_csv(HISTORY, parse_dates=["start_date", "end_date"])
+    h["org_id"] = h.org_id.astype(int)
+    return h
+
+
+def on_date(keys, h):
+    """For each (member_id, date) in keys: the membership in h covering that date. On a
+    switch day two can cover it; the one that started later wins."""
+    m = keys.merge(h, on="member_id")
+    m = m[(m.start_date <= m.date) & (m.end_date.isna() | (m.date <= m.end_date))]
+    return m.sort_values("start_date").drop_duplicates(["member_id", "date"], keep="last")
+
+
+if __name__ == "__main__":
+    main()

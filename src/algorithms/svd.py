@@ -17,7 +17,7 @@ import numpy as np
 
 
 def ideal_points(X, n_dims=2):
-    """X: sparse MEP x vote matrix (+1/-1/0). Returns coordinates, explained share."""
+    """Returns the MEP coordinates and the share of variance per dimension."""
     Xd = X.toarray()
     O = Xd != 0
     col_mean = Xd.sum(0) / np.maximum(O.sum(0), 1)
@@ -29,7 +29,7 @@ def ideal_points(X, n_dims=2):
 
 
 def orient(coords, labels, left="GUE_NGL", up=None):
-    """Flip signs so that dimension 1 has the `left` group on the left (negative)."""
+    """Flips the signs so the `left` group is on the left of dimension 1."""
     c = coords.copy()
     if c[labels == left, 0].mean() > 0:
         c[:, 0] *= -1

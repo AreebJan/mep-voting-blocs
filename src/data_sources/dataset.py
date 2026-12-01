@@ -1,28 +1,18 @@
-"""Loading the data for the analyses, from one or more sources.
+"""Loading the data for the analyses.
 
     from data_sources.dataset import load
-    d = load()                     # terms 9 and 10 (HowTheyVote)
-    d = load(with_votewatch=True)  # + terms 6-8 (VoteWatch, 2004-2019)
+    d = load()                 # terms 9 and 10 (HowTheyVote), the notebook's main data
+    d = load(all_terms=True)   # 2004-2026: VoteWatch (terms 6-8) + HowTheyVote (9-10)
+
+Both return dicts of DataFrames and build the parquet files first if they are missing.
+The all-terms data has `votes` and `member_votes` only, with `term` set to the analysis
+periods (config.TERMS for 9-10, the legislatures for 6-8, 0 for Jul 2019 - Jan 2020).
 """
-import pandas as pd
 from data_sources import howtheyvote
 
 
-def load(with_votewatch=False):
-    """Returns a dict of DataFrames. Builds the parquet files first if they are missing.
-
-    with_votewatch=True also stacks terms 6-8 (2004-2019) from the VoteWatch export
-    under the same keys, with groups re-dated per vote (see data_sources/votewatch.py).
-    Those votes have term 6/7/8, vote_id >= 6,000,000, a `policy_area` column instead of
-    vote_topics, and no national_party_id.
-    """
-    d = howtheyvote.load()
-    if with_votewatch:
-        from data_sources import votewatch
-        vw = votewatch.load()
-        for key in ["votes", "member_votes", "group_memberships", "members"]:
-            d[key] = pd.concat([vw[key], d[key]], ignore_index=True)
-        d["members"] = d["members"].drop_duplicates("id", keep="last")
-        for c in ["position", "country_code", "group_code", "party"]:
-            d["member_votes"][c] = d["member_votes"][c].astype("category")
-    return d
+def load(all_terms=False):
+    if all_terms:
+        from data_sources.merged import load_terms
+        return load_terms()
+    return howtheyvote.load()

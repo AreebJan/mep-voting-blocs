@@ -20,18 +20,23 @@ python src/prepare_data.py download build   # CSVs into data/raw/ (release pinne
                                             # then data/processed/*.parquet (~30 s, ~2.5 GB RAM)
 ```
 
-Optional, terms 6-8 (2004-2019): put the VoteWatch Europe export in
-`data/raw/VoteWatch-EP-voting-data_2004-2022/`, then
+For 2004-2019 (terms 6-8), put the VoteWatch Europe export (EUI,
+https://cadmus.eui.eu/handle/1814/74918) in `data/raw/VoteWatch-EP-voting-data_2004-2022/`
+(EP6-EP9 `*_RCVs_*.xlsx` and `*_Voted docs.xlsx`), then
 
 ```bash
-python src/prepare_data.py group-history   # dated group memberships from the EP open-data API (~10 min, cached)
-python src/prepare_data.py votewatch       # builds data/processed/vw_*.parquet
+python src/prepare_data.py group-history   # dated group and party memberships from the EP open-data API (~20 min, cached)
+python src/prepare_data.py merged          # data/processed/merged_*.parquet, 2004-2026 (~5 min, ~6 GB RAM)
+python src/prepare_data.py verify          # 44 checks -> results/tables/merged_verification.csv
 ```
 
-and load with `data_sources.dataset.load(with_votewatch=True)`. VoteWatch gives each MEP a
-single, undated group, so `data_sources/votewatch.py` re-assigns every MEP-vote to the
-group the MEP was in on that vote's date. The analysis notebook still uses terms 9 and 10
-only.
+The merged dataset stacks VoteWatch EP6-EP8 (2004-2019) with HowTheyVote (from July 2019).
+VoteWatch gives each MEP one undated group and party, so every MEP-vote gets the group and
+national party the MEP had on that vote's date from the EP's records instead. `member_id`
+is the EP's own ID in every term (EP7's file has none, so its MEPs are matched by name).
+VoteWatch EP9 (2019-2022) is not in the merged data; `verify` uses it to check that the same
+build steps reproduce HowTheyVote's positions, groups and parties on 2019-2022. Load with
+`data_sources.dataset.load(all_terms=True)`.
 
 If you already downloaded the data, run `python src/prepare_data.py download` again: it
 only fetches the files that are missing (the policy-area files are new). Raw files from the
@@ -39,8 +44,11 @@ only fetches the files that are missing (the policy-area files are new). Raw fil
 
 ## Run the analysis
 
-Open `analysis.ipynb` and run all cells (about 5 minutes). Every table is written to
-`results/tables/` and every figure to `results/figures/`.
+Open `analysis.ipynb` and run all cells (about 15 minutes). Every table is written to
+`results/tables/` and every figure to `results/figures/`. Each section first analyses terms
+9 and 10 in detail, then ends with **All five terms, 2004-2026**: the same analysis on the
+merged data (tables and figures named `all_terms_*`). Those subsections check that their
+term 9 and 10 results equal the detailed ones (`*_reproduction.csv`).
 
 Tests for our own implementations (both compare against a reference):
 
@@ -56,10 +64,13 @@ The code is organised by method; the notebook and the report by research questio
 | Path | What it does |
 |---|---|
 | `src/config.py` | **All shared parameters** (terms, vote/MEP filters, k, seeds, ...) with the reason for each |
-| `src/prepare_data.py` | Command line for the data steps (`download`, `build`, `group-history`, `votewatch`) |
+| `src/prepare_data.py` | Command line for the data steps (`download`, `build`, `group-history`, `merged`, `verify`) |
 | `src/data_sources/howtheyvote.py` | Terms 9-10: download and cleaning to parquet |
-| `src/data_sources/votewatch.py`, `ep_api.py` | Terms 6-8 from VoteWatch, with groups dated per vote from the EP API |
-| `src/data_sources/dataset.py` | `load()`: the tables every analysis uses, from one or more sources |
+| `src/data_sources/ep_api.py` | Dated group and party memberships of every MEP from the EP open-data API |
+| `src/data_sources/votewatch.py` | Terms 6-8 from VoteWatch, with group and party dated per vote from the EP record |
+| `src/data_sources/merged.py` | The merged 2004-2026 dataset, analysis periods, dated memberships for RQ3 |
+| `src/data_sources/verify_merged.py` | 44 checks of the merged data |
+| `src/data_sources/dataset.py` | `load()`: terms 9-10, or `load(all_terms=True)` for 2004-2026 |
 | `src/algorithms/louvain.py` | Our Louvain (Jazmin's, plus a resolution parameter) |
 | `src/algorithms/frequent_itemsets.py` | Our A-priori and PCY, plus a brute-force reference |
 | `src/algorithms/svd.py` | SVD ideal points (outside technique) |
@@ -70,10 +81,11 @@ The code is organised by method; the notebook and the report by research questio
 | `src/analysis/itemset_mining.py` | Baskets, A-priori vs PCY, rebel factions, group coalitions, answer-key check |
 | `src/analysis/voting_power.py` | The EPP as pivot, voting power per group |
 | `src/analysis/switcher_auc.py` | Did group switchers vote differently before switching? (AUC, cluster bootstrap) |
+| `src/analysis/reproduction.py` | Checks that the five-term runs reproduce the detailed term 9-10 results |
 | `src/figures.py` | Report figures |
 | `tests/` | Checks for our Louvain, A-priori and PCY |
 | `analysis.ipynb` | Main notebook, runs everything (report appendix) |
-| `archive/` | Early prototypes (`Louvain_Attempt_Jazmin.ipynb`, `ep_starter.py`), kept for reference |
+| `archive/` | Early prototypes (`Louvain_Attempt_Jazmin.ipynb`, `ep_starter.py`) and the superseded three-term (2014-19) pipeline, kept for reference |
 
 | Research question | Modules in `src/analysis/` |
 |---|---|

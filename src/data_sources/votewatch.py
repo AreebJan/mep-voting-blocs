@@ -1,239 +1,272 @@
-"""Cleans the VoteWatch Europe export (terms 6-8, 2004-2019) into the same schema as the
-HowTheyVote tables, so the two can be stacked.
+"""VoteWatch Europe export (EUI, terms 6-8, 2004-2019; its EP9 file is only used for
+verification) read into HowTheyVote's schema, with every MEP's group and national party
+taken from the European Parliament's dated records for the day of each vote.
 
-Run once from the repo root, after `python src/prepare_data.py group-history`:
-    python src/prepare_data.py votewatch
-Afterwards: `from data_sources.dataset import load; d = load(with_votewatch=True)`
-
-The group-switcher problem
---------------------------
-Each RCV workbook has ONE row per MEP with ONE political group (`EPG`), and that group is
-the MEP's group when the file was exported, with no dates (`Start`/`End` are the dates of
-the mandate, not of the group). So every vote an MEP cast before switching group is
-credited to the group they joined later. Examples: the Front National MEPs show as ENF
-from July 2014, but ENF was only founded in June 2015; in EP8, MEPs who had left by
-export time have no group at all. We drop `EPG` and instead give each MEP-vote the group
-the MEP belonged to *on that vote's date*, from the European Parliament's dated
-membership records (data/raw/ep_group_history.csv, from data_sources/ep_api.py).
-
-Outputs (data/processed/)
-- vw_votes.parquet              one row per roll-call vote, same columns as votes.parquet
-- vw_member_votes.parquet       one row per MEP per vote, same columns as member_votes.parquet
-- vw_group_memberships.parquet  dated group memberships, like group_memberships.csv.gz
-- vw_members.parquet            id, first_name, last_name, country_code
+VoteWatch gives each MEP ONE group and ONE party (the ones at export time) with no dates,
+so a group switcher's earlier votes would be credited to the wrong group (e.g. all Fidesz
+MEPs show as NI for the whole of EP9, though they sat in EPP until March 2021). The EP
+record (data_sources/ep_api.py) fixes that; VoteWatch's own label is only a fallback.
+Built by data_sources/merged.py (python src/prepare_data.py merged).
 """
+import datetime as dt
 import numpy as np
 import pandas as pd
-from paths import RAW, PROC
-from config import (VOTEWATCH_DIR, VW_TERMS, VW_VOTE_ID_OFFSET, VW_POSITIONS,
-                    EP_GROUP_CODES, VW_COUNTRY_ALIASES, LOPSIDED)
+import openpyxl
+from paths import RAW
+from config import VOTEWATCH_DIR, VW_TERMS, VW_VOTE_ID_OFFSET, VW_POSITIONS, EP_GROUP_CODES, \
+    VW_COUNTRY_ALIASES
+from data_sources.ep_api import EP7_IDS, on_date
 
 VW = RAW / VOTEWATCH_DIR
-HISTORY = RAW / "ep_group_history.csv"   # written by ep_api.py
-EP7_IDS = RAW / "votewatch_ep7_ids.csv"  # written by ep_api.py
-META = ["id", "first_name", "last_name", "country", "party", "epg"]
 
-
-def read_rcv(term):
-    """Returns (meta, codes, vw_vote_ids): one meta row per MEP, an int8 MEP x vote matrix
-    of VoteWatch codes, and the VoteWatch vote number of each matrix column."""
-    # EP6 has a junk header row ("Column2", ...) above the real one, and a blank row below
-    raw = pd.read_excel(VW / VW_TERMS[term]["rcv"], sheet_name=0,
-                        header=1 if term == 6 else 0, dtype=object)
-    raw = raw[raw.iloc[:, 0].notna() & (raw.iloc[:, 0].astype(str).str.strip() != "")]
-    vote_cols = [c for c in raw.columns if str(c).strip().isdigit()]
-    meta = pd.DataFrame({
-        "id": raw.iloc[:, 0].astype(str).str.strip().astype(int).to_numpy(),
-        "first_name": raw["Fname"].astype(str).str.strip().to_numpy(),
-        "last_name": raw["Lname"].astype(str).str.strip().to_numpy(),
-        "country": raw["Country"].astype(str).str.strip().to_numpy(),
-        "party": raw["Party"].astype("string").str.strip().to_numpy(),
-        "epg": raw["EPG"].astype("string").str.strip().to_numpy(),
-    })
-    codes = raw[vote_cols].apply(pd.to_numeric).fillna(0).to_numpy(dtype=np.int8)
-    return meta, codes, np.array([int(str(c).strip()) for c in vote_cols])
-
-
-def read_meta(term):
-    """Only the MEP columns of an RCV workbook (much faster than read_rcv)."""
-    import openpyxl
-    ws = openpyxl.load_workbook(VW / VW_TERMS[term]["rcv"], read_only=True).worksheets[0]
-    rows = list(ws.iter_rows(max_col=11, values_only=True))
-    rows = rows[1:] if term == 6 else rows   # EP6: junk header row above the real one
-    df = pd.DataFrame(rows[1:], columns=[str(c) for c in rows[0]])
-    df = df[df.iloc[:, 0].notna() & (df.iloc[:, 0].astype(str).str.strip() != "")]
-    return pd.DataFrame({
-        "id": df.iloc[:, 0].astype(str).str.strip().astype(int).to_numpy(),
-        "first_name": df["Fname"].astype(str).str.strip().to_numpy(),
-        "last_name": df["Lname"].astype(str).str.strip().to_numpy(),
-        "country": df["Country"].astype(str).str.strip().to_numpy(),
-    })
-
-
-def read_docs(term):
-    """Vote metadata: VoteWatch vote number, date, final-vote flag, policy area."""
-    v = pd.read_excel(VW / VW_TERMS[term]["docs"])
-    if term == 6:
-        cols = {"euro_act_id": "n", "date": "date", "final_vote": "final",
-                "main_policy_name": "policy_area"}
-    else:
-        final = next(c for c in v.columns if str(c).replace("\n", "").startswith("Final"))
-        area = next(c for c in v.columns if str(c) in ("De", "De/Policy area"))
-        cols = {"Vote ID": "n", "Date": "date", final: "final", area: "policy_area"}
-    v = v[list(cols)].rename(columns=cols)
-    # Dates are mixed datetimes and "dd.mm.yyyy" text; 36 EP6 votes use the Romanian
-    # month abbreviation "ian" (January).
-    txt = v["date"].astype(str).str.replace(" ian ", " Jan ", regex=False)
-    v["date"] = pd.to_datetime(txt, format="mixed", dayfirst=True)
-    v["n"] = v["n"].astype(int)
-    v["final"] = pd.to_numeric(v["final"], errors="coerce").fillna(0).astype(bool)
-    return v
-
-
-def ep_ids(term, meta):
-    """EP website IDs (= HowTheyVote member_id). EP6 and EP8 already use them; EP7 uses
-    its own row number, mapped by name in ep_api.py."""
-    if term != 7:
-        return meta["id"]
-    ids = pd.read_csv(EP7_IDS).set_index("vw_id")["member_id"]
-    return meta["id"].map(ids)
-
-
-def load_history():
-    """Dated political-group memberships with HowTheyVote-style group codes."""
-    h = pd.read_csv(HISTORY, parse_dates=["start_date", "end_date"])
-    h = h[h.kind == "EU_POLITICAL_GROUP"].copy()
-    unknown = set(h.org_label) - set(EP_GROUP_CODES)
-    assert not unknown, f"add these EP group abbreviations to EP_GROUP_CODES: {unknown}"
-    h["group_code"] = h.org_label.map(EP_GROUP_CODES)
-    return h[["member_id", "group_code", "start_date", "end_date"]]
-
-
-def group_on_date(mv, history):
-    """Adds group_code: the group each MEP belonged to on each vote's date. On a switch
-    day both memberships can cover the date; the one that started later wins."""
-    keys = mv[["member_id", "date"]].drop_duplicates()
-    m = keys.merge(history, on="member_id")
-    m = m[(m.start_date <= m.date) & (m.end_date.isna() | (m.date <= m.end_date))]
-    m = m.sort_values("start_date").drop_duplicates(["member_id", "date"], keep="last")
-    return mv.merge(m[["member_id", "date", "group_code"]], on=["member_id", "date"],
-                    how="left")
-
-
-def build_term(term, history, countries):
-    meta, codes, ns = read_rcv(term)
-    meta["member_id"] = ep_ids(term, meta)
-    missing = meta.member_id.isna()
-    if missing.any():
-        print(f"  EP{term}: {missing.sum()} MEPs without an EP ID are dropped: "
-              f"{(meta.last_name[missing]).tolist()}")
-    docs = read_docs(term).set_index("n").loc[ns].reset_index()
-    docs["vote_id"] = term * VW_VOTE_ID_OFFSET + docs["n"]
-
-    # --- long format: one row per MEP per vote they were an MEP for ------------------
-    rows, cols = np.nonzero((codes > 0) & ~missing.to_numpy()[:, None])
-    mv = pd.DataFrame({
-        "vote_id": docs.vote_id.to_numpy()[cols].astype("int32"),
-        "member_id": meta.member_id.to_numpy()[rows].astype("int32"),
-        "position": pd.Series(codes[rows, cols]).map(VW_POSITIONS).to_numpy(),
-        "date": docs.date.to_numpy()[cols],
-        "vw_epg": meta.epg.to_numpy()[rows],
-    })
-    country = meta.country.replace(VW_COUNTRY_ALIASES).map(countries)
-    assert country.notna().all(), set(meta.country[country.isna()])
-    mv["country_code"] = country.to_numpy()[rows]
-    mv["party"] = (country + ":" + meta.party.fillna("none")).to_numpy()[rows]
-    mv = group_on_date(mv, history)
-
-    # --- votes table, counts recomputed from the member rows ---------------------------
-    cnt = mv.groupby(["vote_id", "position"]).size().unstack(fill_value=0)
-    votes = docs[["vote_id", "date", "final", "policy_area"]].rename(
-        columns={"date": "timestamp", "final": "is_main"}).set_index("vote_id")
-    for pos, col in [("FOR", "count_for"), ("AGAINST", "count_against"),
-                     ("ABSTENTION", "count_abstention")]:
-        votes[col] = cnt.get(pos, pd.Series(dtype=int)).reindex(votes.index, fill_value=0)
-    votes = votes.reset_index()
-    votes["term"] = np.int8(term)
-    cast = votes.count_for + votes.count_against
-    votes["top_share"] = (votes[["count_for", "count_against"]].max(axis=1)
-                          / cast.where(cast > 0))
-    votes["contested"] = votes.top_share <= LOPSIDED
-    # Same approximation howtheyvote.build uses before 2024: passed = FOR > AGAINST
-    votes["passed"] = votes.count_for > votes.count_against
-
-    report(term, mv, meta)
-    members = meta.assign(country_code=country)[
-        ["member_id", "first_name", "last_name", "country_code"]].rename(
-        columns={"member_id": "id"})
-    return votes, mv.drop(columns=["date", "vw_epg"]), members
-
-
-def report(term, mv, meta):
-    """How many MEP-votes the dated groups move, compared with VoteWatch's static label."""
-    no_group = mv.group_code.isna()
-    vw_code = mv.vw_epg.map(VW_EPG_CODES)
-    moved = mv.group_code.notna() & vw_code.notna() & (mv.group_code != vw_code)
-    per_mep = mv[moved].groupby("member_id").size()
-    print(f"  EP{term}: {len(mv):,} MEP-votes | no dated group: {no_group.sum():,} | "
-          f"group differs from VoteWatch's static label: {moved.sum():,} "
-          f"({moved.mean():.1%}) across {len(per_mep)} MEPs | "
-          f"VoteWatch label missing: {vw_code.isna().sum():,}")
-
-
-# VoteWatch's long group names, only used to report how much the dated groups change
+# VoteWatch's long group names -> codes. Only a fallback for MEP-votes that the EP
+# record does not cover, and for the comparison in verify_merged.py.
 VW_EPG_CODES = {
     "Group of the European People's Party (Christian Democrats) and European Democrats": "EPP",
     "Group of the European People's Party (Christian Democrats)": "EPP",
     "Socialist Group in the European Parliament": "SD",
     "Group of the Progressive Alliance of Socialists and Democrats in the European Parliament": "SD",
     "Group of the Alliance of Liberals and Democrats for Europe": "ALDE",
+    "Renew Europe Group": "RENEW",
     "Union for Europe of the Nations Group": "UEN",
     "Confederal Group of the European United Left - Nordic Green Left": "GUE_NGL",
+    "The Left group in the European Parliament - GUE/NGL": "GUE_NGL",
     "Group of the Greens/European Free Alliance": "GREEN_EFA",
     "Non-attached Members": "NI",
     "Independence/Democracy Group": "IND_DEM",
+    "Identity, Tradition and Sovereignty Group": "ITS",
     "European Conservatives and Reformists Group": "ECR",
     "Europe of freedom and democracy Group": "EFD",
     "Europe of Freedom and Direct Democracy Group": "EFDD",
     "Europe of Nations and Freedom Group": "ENF",
+    "Identity and Democracy Group": "ID",
 }
 
 
-def build():
-    history = load_history()
-    countries = pd.read_csv(RAW / "countries.csv.gz").set_index("label")["code"]
-    out = [build_term(t, history, countries) for t in VW_TERMS]
-    votes = pd.concat([o[0] for o in out], ignore_index=True)
-    mv = pd.concat([o[1] for o in out], ignore_index=True)
-    for c in ["position", "country_code", "group_code", "party"]:
-        mv[c] = mv[c].astype("category")
-    members = pd.concat([o[2] for o in out]).drop_duplicates("id", keep="last")
-
-    # Group memberships in HowTheyVote's format, clipped to the VoteWatch terms
-    gm = []
-    for t, spec in VW_TERMS.items():
-        lo, hi = map(pd.Timestamp, spec["dates"])
-        g = history[(history.start_date < hi) &
-                    (history.end_date.isna() | (history.end_date >= lo))].copy()
-        g = g[g.member_id.isin(mv.member_id[mv.vote_id // VW_VOTE_ID_OFFSET == t])]
-        g["term"] = t
-        gm.append(g)
-    gm = pd.concat(gm, ignore_index=True)[
-        ["member_id", "group_code", "term", "start_date", "end_date"]]
-
-    votes.to_parquet(PROC / "vw_votes.parquet", index=False)
-    mv.to_parquet(PROC / "vw_member_votes.parquet", index=False)
-    gm.to_parquet(PROC / "vw_group_memberships.parquet", index=False)
-    members.to_parquet(PROC / "vw_members.parquet", index=False)
-    print(f"vw votes: {len(votes):,} ({votes.term.value_counts().sort_index().to_dict()})")
-    print(f"vw member votes: {len(mv):,}")
+# --- VoteWatch -----------------------------------------------------------------------
+def read_rcv(term):
+    """MEP columns and the MEP x vote matrix of VoteWatch codes (int8, 0 = not an MEP)."""
+    ws = openpyxl.load_workbook(VW / VW_TERMS[term]["rcv"], read_only=True).worksheets[0]
+    rows = ws.iter_rows(values_only=True)
+    if term == 6:
+        next(rows)                            # EP6: junk header row above the real one
+    header = [str(c).strip() if c is not None else "" for c in next(rows)]
+    vote_idx = [i for i, h in enumerate(header) if h.isdigit()]
+    meta, codes = [], []
+    for r in rows:
+        if r[0] is None or str(r[0]).strip() == "":
+            continue
+        meta.append(r[:vote_idx[0]])
+        codes.append([r[i] if i < len(r) else None for i in vote_idx])
+    meta = pd.DataFrame(meta, columns=header[:vote_idx[0]])
+    codes = pd.DataFrame(codes).apply(pd.to_numeric, errors="coerce").fillna(0)
+    meta = pd.DataFrame({
+        "vw_id": meta.iloc[:, 0].astype(str).str.strip().astype(int),
+        "first_name": meta["Fname"].astype(str).str.strip(),
+        "last_name": meta["Lname"].astype(str).str.strip(),
+        "country": meta["Country"].astype(str).str.strip(),
+        "vw_party": meta["Party"].astype("string").str.strip(),
+        "vw_epg": meta["EPG"].astype("string").str.strip(),
+    })
+    return meta, codes.to_numpy(dtype=np.int8), np.array([int(header[i]) for i in vote_idx])
 
 
-NAMES = ["vw_votes", "vw_member_votes", "vw_group_memberships", "vw_members"]
+def _col(df, *names):
+    """First column whose name (whitespace collapsed) is one of names."""
+    clean = {" ".join(str(c).split()): c for c in df.columns}
+    for n in names:
+        if n in clean:
+            return df[clean[n]]
+    raise KeyError(f"none of {names} in {list(clean)}")
 
 
-def load():
-    """Returns a dict with keys votes, member_votes, group_memberships, members."""
-    if not all((PROC / f"{n}.parquet").exists() for n in NAMES):
-        build()
-    return {n[3:]: pd.read_parquet(PROC / f"{n}.parquet") for n in NAMES}
+def parse_date(x):
+    """VoteWatch date cells are a mix of Excel dates (correct as stored), "dd.mm.yyyy"
+    text, "dd ian yyyy" (Romanian January, EP6) and one US-style "3/13/2008" (EP6)."""
+    if isinstance(x, (dt.datetime, pd.Timestamp)):
+        return pd.Timestamp(x).normalize()
+    s = str(x).strip().replace(" ian ", " Jan ")
+    if "/" in s:
+        return pd.to_datetime(s, format="%m/%d/%Y")
+    return pd.to_datetime(s, dayfirst=True)
+
+
+def repair_dates(dates, suspect_days=60, window=6):
+    """VoteWatch numbers votes in chronological order, so a run of same-date votes that
+    is out of order is a typo. A run is suspect if it is more than suspect_days from the
+    median date of the window runs on each side; a suspect run that also breaks the order
+    (earlier than the last good run before it or later than the first good run after it)
+    is moved only if one simple fix (day and month swapped, or the year off by 1-2) puts
+    it on a weekday between those two good runs. Returns (dates, fixes)."""
+    d = dates.reset_index(drop=True).copy()
+    run = (d != d.shift()).cumsum()
+    runs = d.groupby(run).first()
+    ks = list(runs.index)
+    suspect = {}
+    for i, k in enumerate(ks):
+        around = runs.iloc[max(0, i - window):i].tolist() + runs.iloc[i + 1:i + 1 + window].tolist()
+        ref = sorted(around)[len(around) // 2]
+        suspect[k] = abs((runs[k] - ref).days) > suspect_days
+    fixes = []
+    for i, k in enumerate(ks):
+        if not suspect[k]:
+            continue
+        left = [runs[j] for j in ks[max(0, i - window):i] if not suspect[j]]
+        right = [runs[j] for j in ks[i + 1:i + 1 + window] if not suspect[j]]
+        lo = max(left) if left else pd.Timestamp.min
+        hi = min(right) if right else pd.Timestamp.max
+        x = runs[k]
+        if lo <= x <= hi:
+            continue
+        cands = [x.replace(year=x.year + y) for y in (-2, -1, 1, 2)]
+        if x.day <= 12:
+            cands.append(pd.Timestamp(x.year, x.day, x.month))
+        ok = [c for c in cands if c.day_of_week < 5 and lo <= c <= hi]
+        if len(ok) == 1:
+            runs[k] = ok[0]
+            fixes.append((x.date(), ok[0].date(), int((run == k).sum())))
+        else:
+            print(f"  date {x.date()} out of order ({int((run == k).sum())} votes), left as is")
+    return run.map(runs).to_numpy(), fixes
+
+
+# OEIL procedure types (HowTheyVote's procedure_type values plus older ones)
+PROCEDURE_TYPES = ["COD", "CNS", "INI", "RSP", "BUD", "NLE", "INL", "DEC", "APP", "AVC", "SYN",
+                   "BUI", "REG", "RSO", "DEA", "ACI", "RPS", "INS", "NOM", "DCE", "IMM", "ITS"]
+
+
+def clean_policy_area(s):
+    """VoteWatch spells its policy areas inconsistently ("Foreign& security policy",
+    "Budgetary Control", "Juridical affairs" = "Legal affairs", EP6's "Economics" =
+    "Economic & monetary affairs"). One spelling per area, sentence case."""
+    s = (s.astype("string").str.strip().str.lower()
+         .str.replace(r"\s*(&|\band\b)\s*", " & ", regex=True)
+         .str.replace(r"\s+", " ", regex=True))
+    s = s.replace({"juridical affairs": "legal affairs",
+                   "economics": "economic & monetary affairs",
+                   "regioanal development": "regional development"})
+    return (s.str[:1].str.upper() + s.str[1:]).str.replace(r"\bep\b", "EP", regex=True)
+
+
+def read_docs(term):
+    v = pd.read_excel(VW / VW_TERMS[term]["docs"])
+    docs = pd.DataFrame({
+        "n": _col(v, "euro_act_id", "Vote ID").astype(int),
+        "raw_date": _col(v, "date", "Date"),
+        "is_main": pd.to_numeric(_col(v, "final_vote", "Final vote?"), errors="coerce")
+                   .fillna(0).astype(bool),
+        "policy_area": clean_policy_area(
+            _col(v, "main_policy_name", "De", "De/Policy area", "Policy area")),
+        "title": _col(v, "title", "Title").astype("string").str.strip(),
+        "result": _col(v, "result_code", "Vote").astype("string").str.strip(),
+        "count_for": pd.to_numeric(_col(v, "yes", "Yeas", "Yes"), errors="coerce"),
+        "count_against": pd.to_numeric(_col(v, "no", "No"), errors="coerce"),
+        "count_abstention": pd.to_numeric(_col(v, "abstain", "Abs"), errors="coerce"),
+        # OEIL procedure type (COD, INI, RSP, ...): in EP7-EP9 it ends the
+        # interinstitutional file number ("2014/0170/NLE"); EP6 has it in `procedure` for
+        # only ~21% of votes, so EP6 is left out wherever procedure_type matters
+        "procedure_type": _col(v, "interinstitutional file number", "Interinstitutional file number",
+                               "procedure")
+                          .astype("string").str.upper()
+                          .str.extract(rf"\b({'|'.join(PROCEDURE_TYPES)})\b")[0],
+    }).sort_values("n").reset_index(drop=True)
+    dates = docs.raw_date.map(parse_date)
+    docs["timestamp"], fixes = repair_dates(dates)
+    for old, new, n in fixes:
+        print(f"  EP{term}: {n} votes dated {old} moved to {new}")
+    return docs.drop(columns="raw_date")
+
+
+def add_group_and_party(mv, history, vw_epg=None, vw_party=None):
+    """group_code / national_party_id / party for each MEP-vote from the EP record on the
+    vote's date. Where the record has nothing, VoteWatch's static label (if given)."""
+    keys = mv[["member_id", "date"]].drop_duplicates()
+    g = on_date(keys, history[history.kind == "EU_POLITICAL_GROUP"])
+    unknown = set(g.org_label) - set(EP_GROUP_CODES)
+    assert not unknown, f"add these EP group labels to config.EP_GROUP_CODES: {unknown}"
+    g["group_code"] = g.org_label.map(EP_GROUP_CODES)
+    p = on_date(keys, history[history.kind == "NATIONAL_POLITICAL_GROUP"])
+    p = p.rename(columns={"org_id": "national_party_id", "org_label": "party_label"})
+    mv = (mv.merge(g[["member_id", "date", "group_code"]], on=["member_id", "date"], how="left")
+            .merge(p[["member_id", "date", "national_party_id", "party_label"]],
+                   on=["member_id", "date"], how="left"))
+    mv["group_source"] = np.where(mv.group_code.notna(), "ep_api", None)
+    mv["party_source"] = np.where(mv.national_party_id.notna(), "ep_api", None)
+    mv["party"] = mv.country_code + ":" + mv.party_label
+    if vw_epg is not None:
+        fb = mv.group_code.isna() & vw_epg.map(VW_EPG_CODES).notna()
+        mv.loc[fb, "group_code"] = vw_epg[fb].map(VW_EPG_CODES)
+        mv.loc[fb, "group_source"] = "votewatch"
+    if vw_party is not None:
+        fb = mv.party.isna() & vw_party.notna()
+        mv.loc[fb, "party"] = mv.country_code[fb] + ":" + vw_party[fb]
+        mv.loc[fb, "party_source"] = "votewatch"
+    return mv.drop(columns="party_label")
+
+
+def build_vw_term(term, history, countries):
+    print(f"EP{term}: reading VoteWatch ...")
+    meta, codes, ns = read_rcv(term)
+    if term == 7:     # EP7 numbers its MEPs 1..853; EP IDs matched by name
+        ids = pd.read_csv(EP7_IDS).set_index("vw_id").member_id
+        meta["member_id"] = meta.vw_id.map(ids)
+    else:
+        meta["member_id"] = meta.vw_id
+    missing = meta.member_id.isna()
+    if missing.any():
+        print(f"  {missing.sum()} MEPs without an EP ID dropped: {meta.last_name[missing].tolist()}")
+    meta["country_code"] = meta.country.replace(VW_COUNTRY_ALIASES).map(countries)
+    assert meta.country_code.notna().all(), set(meta.country[meta.country_code.isna()])
+
+    docs = read_docs(term).set_index("n").loc[ns].reset_index()
+    docs["vote_id"] = term * VW_VOTE_ID_OFFSET + docs.n
+
+    r, c = np.nonzero((codes > 0) & ~missing.to_numpy()[:, None])
+    take = lambda col: meta[col].to_numpy()[r]
+    mv = pd.DataFrame({
+        "vote_id": docs.vote_id.to_numpy()[c].astype("int32"),
+        "member_id": take("member_id").astype("int32"),
+        "position": pd.Series(codes[r, c]).map(VW_POSITIONS).to_numpy(),
+        "date": docs.timestamp.to_numpy()[c],
+        "country_code": take("country_code"),
+    })
+    mv = add_group_and_party(mv, history, vw_epg=pd.Series(take("vw_epg")),
+                             vw_party=pd.Series(take("vw_party")))
+    mv["vw_group_code"] = pd.Series(take("vw_epg")).map(VW_EPG_CODES).to_numpy()
+
+    # VoteWatch marks people as absent (code 4/5) for stretches when they were not MEPs,
+    # e.g. before a substitute took their seat. Where the EP record has no seat on that
+    # day and the row is DID_NOT_VOTE, it is not a real MEP-vote: drop it. Rows where
+    # they did vote are kept (with VoteWatch's group label): a cast vote proves the seat.
+    ghost = mv.group_source.ne("ep_api") & mv.position.eq("DID_NOT_VOTE")
+    print(f"  {ghost.sum():,} DID_NOT_VOTE rows outside the MEP's EP seat dropped; "
+          f"{(mv.group_source.ne('ep_api') & ~ghost).sum():,} cast votes kept without an EP seat")
+    mv = mv[~ghost].reset_index(drop=True)
+
+    # Official counts; rebuilt from the MEP rows where they are missing or impossible
+    # (one EP6 vote has FOR = 397,129,155 and no AGAINST/ABSTENTION)
+    cols = {"FOR": "count_for", "AGAINST": "count_against", "ABSTENTION": "count_abstention"}
+    rebuilt = (mv.groupby(["vote_id", "position"]).size().unstack(fill_value=0)
+               .reindex(index=docs.vote_id, columns=list(cols), fill_value=0))
+    n_meps = mv.groupby("vote_id").size().reindex(docs.vote_id, fill_value=0).to_numpy()
+    official = docs[list(cols.values())]
+    bad = (official.isna().any(axis=1) | (official.sum(axis=1) > n_meps)).to_numpy()
+    for pos, col in cols.items():
+        docs[col] = np.where(bad, rebuilt[pos].to_numpy(), docs[col])
+    print(f"  {bad.sum()} votes with missing or impossible official counts: rebuilt from MEP rows")
+
+    passed = docs.result.map({"+": True, "-": False, "-*": False})
+    votes = pd.DataFrame({
+        "vote_id": docs.vote_id.astype("int32"), "source": "votewatch",
+        "source_vote_id": docs.n.astype("int32"), "timestamp": docs.timestamp,
+        "title": docs.title, "is_main": docs.is_main, "policy_area": docs.policy_area,
+        "procedure_type": docs.procedure_type,
+        "count_for": docs.count_for, "count_against": docs.count_against,
+        "count_abstention": docs.count_abstention,
+        "counts_source": np.where(bad, "rebuilt", "official"),
+        "passed": passed.fillna(docs.count_for > docs.count_against).astype(bool),
+    })
+    print(f"  {len(votes):,} votes, {len(mv):,} MEP-votes, "
+          f"group from EP record {mv.group_source.eq('ep_api').mean():.1%}, "
+          f"party from EP record {mv.party_source.eq('ep_api').mean():.1%}")
+    return votes, mv.drop(columns="date")

@@ -1,18 +1,19 @@
 """Prepares the data. Run from the repo root, with one or more steps in order:
 
-    python src/prepare_data.py download build            # HowTheyVote, terms 9-10
-    python src/prepare_data.py group-history votewatch   # VoteWatch, terms 6-8 (optional)
+    python src/prepare_data.py download build                  # HowTheyVote, terms 9-10
+    python src/prepare_data.py group-history merged verify     # + 2004-2019 (VoteWatch)
 
 download       fetch the pinned HowTheyVote release into data/raw/ (only missing files)
 build          build data/processed/*.parquet from it (~30 s, ~2.5 GB RAM)
-group-history  dated group memberships of the VoteWatch MEPs from the EP open-data API
-               (~10 min the first time, cached in data/raw/ep_api/)
-votewatch      build data/processed/vw_*.parquet; needs the VoteWatch export in
-               data/raw/<config.VOTEWATCH_DIR>/ and the group history
+group-history  dated group and party memberships of every MEP from the EP open-data API
+               (~20 min the first time, cached in data/raw/ep_api/)
+merged         build data/processed/merged_*.parquet, 2004-2026; needs the VoteWatch
+               export in data/raw/<config.VOTEWATCH_DIR>/ and the group history (~5 min)
+verify         check the merged data; writes results/tables/merged_verification.csv
 """
 import sys
 
-STEPS = ["download", "build", "group-history", "votewatch"]
+STEPS = ["download", "build", "group-history", "merged", "verify"]
 
 
 def run(step):
@@ -25,9 +26,12 @@ def run(step):
     elif step == "group-history":
         from data_sources import ep_api
         ep_api.main()
-    elif step == "votewatch":
-        from data_sources import votewatch
-        votewatch.build()
+    elif step == "merged":
+        from data_sources import merged
+        merged.build()
+    elif step == "verify":
+        from data_sources import verify_merged
+        verify_merged.main()
 
 
 if __name__ == "__main__":

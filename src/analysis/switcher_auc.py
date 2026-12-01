@@ -21,7 +21,7 @@ P(switcher scores higher than a random peer); the overall AUC is the mean over e
 """
 import numpy as np
 import pandas as pd
-from config import POSITIONS, MIN_PRE_SWITCH_VOTES, N_BOOTSTRAP
+from config import POSITIONS, MIN_PRE_SWITCH_VOTES, N_BOOTSTRAP, ALL_TERMS
 
 MEMBERSHIP_TERMS = {9: ("2019-07-02", "2024-07-16"), 10: ("2024-07-16", "2030-01-01")}
 NOT_A_GROUP = {"NI"}
@@ -58,15 +58,23 @@ def _auc(x, peers):
     return (np.mean(x > peers) + 0.5 * np.mean(x == peers)) if len(peers) else np.nan
 
 
-def run(d, min_votes=MIN_PRE_SWITCH_VOTES, n_boot=N_BOOTSTRAP, seed=0):
+def run(d, min_votes=MIN_PRE_SWITCH_VOTES, n_boot=N_BOOTSTRAP, seed=0, skip_clusters=()):
+    """skip_clusters: event clusters left out of the tests (e.g. a group dissolving, when
+    its members did not choose to leave). A skipped event does not make the MEP a
+    leaver, so they can still be a peer: otherwise EFDD's 4-day collapse in Oct 2014
+    leaves later EFDD switchers with 1-10 peers instead of ~40. An MEP who genuinely
+    leaves later is still excluded through that later event."""
     ev = switch_events(d["group_memberships"])
-    leavers_by_term = ev.groupby("term").apply(
+    counted = ev[~ev.cluster.isin(skip_clusters)]
+    leavers_by_term = counted.groupby("term").apply(
         lambda e: set(zip(e.member_id, e.origin)), include_groups=False).to_dict()
     rows = []
     for term in sorted(ev.term.unique()):
         r, net = _term_records(d, term)
         left = leavers_by_term.get(term, set())
         for e in ev[ev.term == term].itertuples():
+            if e.cluster in skip_clusters:
+                continue
             w = r[(r.timestamp < e.date) & (r.group == e.origin)]
             if w.empty:
                 continue
@@ -122,3 +130,44 @@ def _summarise(df, col, n_boot, seed):
                 CI_high=np.percentile(boots, 97.5),
                 share_events_above_half=(x[col] > 0.5).mean(),
                 by_term=x.groupby("term")[col].mean().round(3).to_dict())
+
+
+# --- All five terms (2004-2026) ----------------------------------------------------------
+REFORM_DAYS = 30     # a dissolved group coming back within this many days is the same group
+
+
+def dissolutions(gm):
+    """Event clusters whose origin group had no members left the day after the switch,
+    plus the clusters that re-form that group within REFORM_DAYS (EFDD, 20 Oct 2014):
+    re-entering one's own group days later is not a choice to join it."""
+    ev = switch_events(gm)
+    out = []
+    for cl, e in ev.groupby("cluster"):
+        o, day = e.origin.iloc[0], e.date.iloc[0] + pd.Timedelta(days=1)
+        if o in NOT_A_GROUP:
+            continue
+        left = gm[(gm.group_code == o) & (gm.start_date <= day) &
+                  (gm.end_date.isna() | (gm.end_date >= day))].member_id.nunique()
+        if left == 0:
+            out.append(dict(cluster=cl, origin=o, date=e.date.iloc[0].date(), events=len(e),
+                            kind="dissolved"))
+            back = ev[(ev.destination == o) & (ev.term == e.term.iloc[0]) &
+                      (ev.date > e.date.iloc[0]) &
+                      (ev.date <= e.date.iloc[0] + pd.Timedelta(days=REFORM_DAYS))]
+            for cl2, e2 in back.groupby("cluster"):
+                out.append(dict(cluster=cl2, origin=e2.origin.iloc[0],
+                                date=e2.date.iloc[0].date(), events=len(e2), kind="re-formed"))
+    return pd.DataFrame(out)
+
+
+def by_term(per_event, terms=ALL_TERMS, seed=0):
+    rows = []
+    for col in ["leave_auc", "join_auc"]:
+        for t in terms:
+            x = per_event[per_event.term == t]
+            if x[col].notna().sum() >= 3:
+                rows.append(dict(term=t, **_summarise(x, col, N_BOOTSTRAP, seed)))
+            else:
+                rows.append(dict(term=t, test=col.replace("_auc", ""),
+                                 events=int(x[col].notna().sum())))
+    return pd.DataFrame(rows).drop(columns="by_term", errors="ignore")
