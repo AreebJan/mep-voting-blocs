@@ -78,7 +78,9 @@ TERM_NAMES = {6: "2004-09", 7: "2009-14", 8: "2014-19", 9: "2020-24", 10: "2024-
 # "Do the far left and far right vote together?" needs each term's centre and far right.
 # Centre = EPP + S&D + the liberals (ALDE before 2019, Renew after). Far right = the RQ2
 # right bloc without ECR. EP8's EFDD also held Italy's Five Star Movement (M5S), which
-# votes with The Left 79% of the time, so the 2014-19 value is inflated (43% without M5S).
+# mostly votes with The Left, so it inflates the 2014-19 value. EXTREMES_DROP lists the
+# national parties left out of the far right for the check without them
+# (all_terms_svd_extremes_without_m5s.csv, all_terms_svd_m5s_check.csv).
 EXTREMES = {   # term: (centre groups, far-right groups)
     6: (["EPP", "SD", "ALDE"], ["UEN", "IND_DEM", "ITS"]),
     7: (["EPP", "SD", "ALDE"], ["EFD"]),
@@ -86,6 +88,7 @@ EXTREMES = {   # term: (centre groups, far-right groups)
     9: (["EPP", "SD", "RENEW"], ["ID"]),
     10: (["EPP", "SD", "RENEW"], ["PFE"]),
 }
+EXTREMES_DROP = {8: ["ITA:M5S"]}   # term: national parties left out of the far right
 
 # --- Which votes and positions count --------------------------------------------------
 # Only FOR and AGAINST count as positions. Abstentions and absences are treated as

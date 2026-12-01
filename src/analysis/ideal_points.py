@@ -72,14 +72,18 @@ def extremes_co_opposition(d, term):
                 left_far_right_majority_agreement=agree)
 
 
-def extremes_by_term(d, term, extremes=EXTREMES):
+def extremes_by_term(d, term, extremes=EXTREMES, drop_parties=()):
     """extremes_co_opposition with the centre and far right of each term. On
     votes where the centre groups agree, how often do The Left and the far right both
-    vote against them, compared to if they were independent?"""
+    vote against them, compared to if they were independent?
+    drop_parties: national parties ("COUNTRY:label") left out of the far-right side,
+    e.g. ITA:M5S, which sat in EFDD in 2014-19 but mostly votes with The Left."""
     centre, far = extremes[term]
     V, mv = d["votes"], d["member_votes"]
     v = V[(V.term == term) & V.contested]
     x = mv[mv.vote_id.isin(v.vote_id) & mv.position.isin(POSITIONS)]
+    if len(drop_parties):
+        x = x[~(x.group_code.astype(str).isin(far) & x.party.astype(str).isin(drop_parties))]
     x = pd.DataFrame({"vote_id": x.vote_id.to_numpy(), "group": x.group_code.astype(str).to_numpy(),
                       "pos": np.where(x.position.to_numpy() == "FOR", 1, -1)})
     net = x.groupby(["vote_id", "group"]).pos.sum().unstack(fill_value=0)
@@ -97,6 +101,25 @@ def extremes_by_term(d, term, extremes=EXTREMES):
                 both_if_independent=left_opp * right_opp,
                 ratio_to_independent=both / (left_opp * right_opp),
                 left_far_right_majority_agreement=agree)
+
+
+def party_group_agreement(d, term, party, group):
+    """How often the majority of one national party and the majority of a group vote the
+    same way on contested votes (FOR/AGAINST only, ties and absences left out), and the
+    party's share of its own group's FOR/AGAINST votes. Used to check M5S in EFDD."""
+    V, mv = d["votes"], d["member_votes"]
+    v = V[(V.term == term) & V.contested]
+    x = mv[mv.vote_id.isin(v.vote_id) & mv.position.isin(POSITIONS)]
+    x = x.assign(pos=np.where(x.position.to_numpy() == "FOR", 1, -1),
+                 grp=x.group_code.astype(str).to_numpy(), pty=x.party.astype(str).to_numpy())
+    p = np.sign(x[x.pty == party].groupby("vote_id").pos.sum())
+    g = np.sign(x[x.grp == group].groupby("vote_id").pos.sum())
+    both = pd.concat([p, g], axis=1, keys=["p", "g"]).dropna()
+    both = both[(both.p != 0) & (both.g != 0)]
+    home = x[x.pty == party].grp.value_counts().index[0]
+    return dict(term=term, party=party, group=group, votes=len(both),
+                majority_agreement=(both.p == both.g).mean(), party_home_group=home,
+                party_share_of_home_group_votes=(x[x.grp == home].pty == party).mean())
 
 
 def dimensionality_over_time(d, n_votes=500, min_votes=200, reps=5, seed=0):
