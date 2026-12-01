@@ -58,9 +58,13 @@ def _auc(x, peers):
 
 def run(d, min_votes=MIN_PRE_SWITCH_VOTES, n_boot=N_BOOTSTRAP, seed=0, skip_clusters=()):
     """skip_clusters: event clusters left out of the tests (e.g. a group dissolving, when
-    its members did not choose to leave); those MEPs still never count as peers."""
+    its members did not choose to leave). A skipped event does not make the MEP a
+    leaver, so they can still be a peer: otherwise EFDD's 4-day collapse in Oct 2014
+    leaves later EFDD switchers with 1-10 peers instead of ~40. An MEP who genuinely
+    leaves later is still excluded through that later event."""
     ev = switch_events(d["group_memberships"])
-    leavers_by_term = ev.groupby("term").apply(
+    counted = ev[~ev.cluster.isin(skip_clusters)]
+    leavers_by_term = counted.groupby("term").apply(
         lambda e: set(zip(e.member_id, e.origin)), include_groups=False).to_dict()
     rows = []
     for term in sorted(ev.term.unique()):

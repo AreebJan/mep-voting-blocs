@@ -163,19 +163,22 @@ def policy_areas(d, term, min_votes=MIN_VOTES_POLICY, seeds=SEEDS[:5]):
 
 # --- Robustness ------------------------------------------------------------------------
 def robustness(g, ks=(10, 15, 25), seeds=SEEDS[:5]):
-    """Same analysis with a different number of neighbours, and with NI excluded.
-    Reuses the term's agreement matrix; only the kNN graph is rebuilt."""
+    """Same analysis with a different number of neighbours, and with the non-attached
+    (NI) MEPs removed BEFORE clustering: their rows and columns are dropped from the
+    agreement matrix, the kNN graph is rebuilt and Louvain is rerun, so NI MEPs can no
+    longer shape anyone's neighbours or communities. Reuses the term's agreement matrix."""
     from agreement import knn_graph
     rows = []
-    lab = g["labels"]
-    for k in ks:
-        W = knn_graph(g["agree"], k=k)
-        comm, runs, Q = best_of_seeds(W, seeds=seeds)
-        for name, mask in [("all MEPs", np.ones(len(lab), bool)),
-                           ("NI excluded", (lab.group != "NI").to_numpy())]:
+    lab = g["labels"].reset_index(drop=True)
+    for name, mask in [("all MEPs", np.ones(len(lab), bool)),
+                       ("NI removed before clustering", (lab.group != "NI").to_numpy())]:
+        agree, l = g["agree"][mask][:, mask], lab[mask].reset_index(drop=True)
+        for k in ks:
+            W = knn_graph(agree, k=k)
+            comm, runs, Q = best_of_seeds(W, seeds=seeds)
             rows.append(dict(k=k, subset=name, n_meps=int(mask.sum()),
                              n_communities=int(comm.max() + 1), Q=modularity(W, comm),
-                             **{f"AMI_{c}": ami(lab[c][mask], comm[mask]) for c in LABELS},
-                             **{f"ARI_{c}": compare(lab[c][mask], comm[mask], n_perm=1)["ARI"]
+                             **{f"AMI_{c}": ami(l[c], comm) for c in LABELS},
+                             **{f"ARI_{c}": compare(l[c], comm, n_perm=1)["ARI"]
                                 for c in LABELS}))
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows).sort_values("k", kind="stable").reset_index(drop=True)

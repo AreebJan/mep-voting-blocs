@@ -53,8 +53,13 @@ def memberships():
     return pd.concat([p[cols] for p in parts] + [htv[cols]], ignore_index=True)
 
 
+REFORM_DAYS = 30     # a dissolved group coming back within this many days is the same group
+
+
 def dissolutions(gm):
-    """Event clusters whose origin group had no members left the day after the switch."""
+    """Event clusters whose origin group had no members left the day after the switch,
+    plus the clusters that re-form that group within REFORM_DAYS (EFDD, 20 Oct 2014):
+    re-entering one's own group days later is not a choice to join it."""
     ev = rq3.switch_events(gm)
     out = []
     for cl, e in ev.groupby("cluster"):
@@ -64,7 +69,14 @@ def dissolutions(gm):
         left = gm[(gm.group_code == o) & (gm.start_date <= day) &
                   (gm.end_date.isna() | (gm.end_date >= day))].member_id.nunique()
         if left == 0:
-            out.append(dict(cluster=cl, origin=o, date=e.date.iloc[0].date(), events=len(e)))
+            out.append(dict(cluster=cl, origin=o, date=e.date.iloc[0].date(), events=len(e),
+                            kind="dissolved"))
+            back = ev[(ev.destination == o) & (ev.term == e.term.iloc[0]) &
+                      (ev.date > e.date.iloc[0]) &
+                      (ev.date <= e.date.iloc[0] + pd.Timedelta(days=REFORM_DAYS))]
+            for cl2, e2 in back.groupby("cluster"):
+                out.append(dict(cluster=cl2, origin=e2.origin.iloc[0],
+                                date=e2.date.iloc[0].date(), events=len(e2), kind="re-formed"))
     return pd.DataFrame(out)
 
 
