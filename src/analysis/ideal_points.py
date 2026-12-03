@@ -4,8 +4,10 @@ vote together, and how one-dimensional voting is per half-year. The SVD itself i
 algorithms/svd.py."""
 import numpy as np
 import pandas as pd
+from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
-from config import POSITIONS, EXTREMES
+from config import POSITIONS, EXTREMES, SVD_MAX_DIMS
+from analysis.evaluation import ami
 from algorithms.svd import ideal_points
 
 
@@ -26,6 +28,32 @@ def separation(coords, lab, n_perm=100, seed=0, exclude_ni=True):
         rows.append(dict(label=col, silhouette=obs, chance_mean=np.mean(null),
                          chance_p95=np.percentile(null, 95), n_meps=len(y),
                          n_labels=len(np.unique(y))))
+    return pd.DataFrame(rows)
+
+
+def variance_by_dims(explained, targets=(0.5, 0.6, 0.7, 0.8, 0.9), max_dims=SVD_MAX_DIMS):
+    """Share of variance per dimension and cumulative, and the dimensions each target needs."""
+    cum = np.cumsum(explained)
+    curve = pd.DataFrame(dict(dims=np.arange(1, max_dims + 1), share=explained[:max_dims],
+                              cumulative=cum[:max_dims]))
+    needed = {f"dims_for_{p:.0%}": int(np.searchsorted(cum, p) + 1) for p in targets}
+    return curve, needed
+
+
+def results_by_dims(coords, lab, dims, seeds=range(5)):
+    """Group vs country when keeping the first d dimensions: silhouette of each label and
+    the AMI of k-means (k = number of groups) with each label. NI excluded. `coords` must
+    have at least max(dims) columns."""
+    assert coords.shape[1] >= max(dims), "compute more SVD dimensions"
+    mask = (lab.group != "NI").to_numpy()
+    c, lab = coords[mask], lab[mask].reset_index(drop=True)
+    k = lab.group.nunique()
+    rows = []
+    for d in dims:
+        x = c[:, :d]
+        km = [KMeans(k, n_init=10, random_state=s).fit_predict(x) for s in seeds]
+        rows.append(dict(dims=d, **{f"silhouette_{col}": silhouette_score(x, lab[col]) for col in ["group", "country"]},
+                         **{f"kmeans_AMI_{col}": np.mean([ami(lab[col], p) for p in km]) for col in ["group", "country"]}))
     return pd.DataFrame(rows)
 
 

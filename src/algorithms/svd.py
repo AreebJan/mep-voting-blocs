@@ -2,14 +2,14 @@
 
 Idea (as in NOMINATE-style scaling in political science): if MEPs have positions on a
 few hidden political dimensions, their FOR/AGAINST votes are roughly a low-rank matrix.
-The SVD finds the best rank-2 approximation, and each MEP's coordinates on the first two
-singular vectors place them on a 2D "political map".
+The SVD finds the best low-rank approximation. We keep enough dimensions for 80% of the
+variance (config.SVD_VARIANCE_TARGET) for the analysis, and plot the first two as a map.
 
 Steps
 1. X: +1 FOR, -1 AGAINST, 0 missing (contested votes of one term).
 2. Centre each vote on the mean of the MEPs who voted (so a vote everyone supports does
    not dominate); missing entries stay 0 = "no information".
-3. SVD: Xc = U S V^T. Coordinates = Xc V[:, :2].
+3. SVD: Xc = U S V^T. Coordinates = Xc V[:, :n_dims].
 4. Missing-data correction: an MEP who attended half the votes would otherwise sit
    halfway to the centre. We divide by the share of votes they attended.
 """

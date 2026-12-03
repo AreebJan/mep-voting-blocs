@@ -59,6 +59,60 @@ def svd_maps(maps, path=None):
     _save(fig, path)
 
 
+def pca_component_pairs(maps, pairs=((0, 1), (0, 2), (1, 2)), path=None):
+    """One row per term, one panel per pair of principal components, MEPs coloured by
+    group. maps: {term: (coords with at least 3 columns, labels_df, explained)}."""
+    fig, axes = plt.subplots(len(maps), len(pairs), figsize=(3.2 * len(pairs), 2.9 * len(maps)),
+                             squeeze=False)
+    order = ["NI"] + [x for x in GROUP_COLOURS if x != "NI"]
+    for row, (term, (c, lab, ex)) in zip(axes, maps.items()):
+        g = lab.group.to_numpy()
+        groups = list(np.unique(g))
+        for ax, (i, j) in zip(row, pairs):
+            for grp in order:
+                m = g == grp
+                if m.any():
+                    ax.scatter(c[m, i], c[m, j], s=6, color=GROUP_COLOURS[grp], alpha=0.75,
+                               linewidths=0.2, edgecolors="white")
+            pos = np.array([[np.median(c[g == x, i]), np.median(c[g == x, j])] for x in groups])
+            for grp, (x, y) in zip(groups, _repel(pos, c[:, [i, j]])):
+                ax.annotate(GROUP_NAMES[grp], (x, y), fontsize=6.5, color=INK, ha="center",
+                            va="center", weight="bold",
+                            bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.8))
+            ax.margins(x=0.1, y=0.08)
+            ax.set_xlabel(f"PC{i + 1} ({ex[i]:.0%})"); ax.set_ylabel(f"PC{j + 1} ({ex[j]:.0%})")
+            ax.set_xticks([]); ax.set_yticks([])
+        row[0].set_title(TERM_NAMES.get(term, term), loc="left", fontweight="bold")
+    fig.tight_layout()
+    _save(fig, path)
+
+
+def pca_80pct(by_dims, needed, target=0.8, path=None):
+    """k-means AMI and silhouette by group and country at the number of components that
+    explains `target` of the variance, one pair of bars per term."""
+    col = f"dims_for_{target:.0%}"
+    b = by_dims.merge(needed[["term", col]], on="term")
+    b = b[b.dims == b[col]].sort_values("term")
+    x, w = np.arange(len(b)), 0.36
+    labels = [f"{TERM_NAMES.get(t, t)}\n({d} comp.)" for t, d in zip(b.term, b.dims)]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(7.4, 3.1))
+    for ax, pre, title in [(a1, "kmeans_AMI_", "k-means AMI with label"),
+                           (a2, "silhouette_", "Silhouette by label")]:
+        for k, lab in enumerate(["group", "country"]):
+            v = b[pre + lab].to_numpy()
+            ax.bar(x + (k - 0.5) * w, v, w, color=LABEL_COLOURS[lab], label=LABEL_NAMES[lab])
+            for xi, vi in zip(x + (k - 0.5) * w, v):
+                ax.text(xi, vi + (0.015 if vi >= 0 else -0.015), f"{vi:.2f}", ha="center",
+                        va="bottom" if vi >= 0 else "top", fontsize=6.5)
+        ax.axhline(0, color=AXIS, lw=0.8)
+        ax.set_xticks(x, labels, fontsize=7); ax.grid(axis="x", visible=False)
+        ax.set_title(f"{title} at {target:.0%} variance", loc="left")
+    a1.set_ylim(0, 1.05); a2.set_ylim(-0.3, 0.55)
+    h, l = a1.get_legend_handles_labels()
+    fig.legend(h, l, loc="lower center", ncol=2, fontsize=8, bbox_to_anchor=(0.5, -0.06))
+    _save(fig, path)
+
+
 def resolution_sweep(sweeps, path=None):
     """sweeps: {term: DataFrame from community_detection.resolution_sweep}"""
     fig, axes = plt.subplots(1, len(sweeps), figsize=(3.6 * len(sweeps), 2.8), sharey=True)
@@ -247,6 +301,37 @@ def dimensionality(by_half, path=None):
     ax.set_ylim(0.25, 0.5)
     ax.set_ylabel("Variance on dimension 1")
     ax.set_title("How one-dimensional is voting?", loc="left")
+    _save(fig, path)
+
+
+def svd_dimensions(curves, by_dims, target=0.8, path=None):
+    """Left: cumulative variance by number of dimensions, one line per term. Right: AMI of
+    k-means with group and country at 2, 3, 5, 10 dimensions and at the target variance;
+    line = mean over terms, band = range."""
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(7.4, 2.8))
+    styles = ["-", "--", ":", "-.", (0, (5, 1))]
+    for ls, (term, cv) in zip(styles, curves.groupby("term")):
+        a1.plot(cv.dims, cv.cumulative, color=INK, ls=ls, lw=1.4, label=TERM_NAMES.get(term, term))
+        d = int(np.searchsorted(cv.cumulative.to_numpy(), target) + 1)
+        a1.plot(d, cv.cumulative.iloc[d - 1], "o", color=INK, ms=3.5)
+    a1.axhline(target, color=AXIS, lw=0.8, ls="--")
+    a1.set_xscale("log"); a1.minorticks_off()
+    a1.set_xticks([1, 2, 5, 10, 30, 100, 300], ["1", "2", "5", "10", "30", "100", "300"])
+    a1.set_ylim(0, 1); a1.set_xlabel("Dimensions kept"); a1.set_ylabel("Cumulative variance")
+    a1.set_title("Variance explained", loc="left"); a1.legend(fontsize=7, loc="lower right")
+    b = by_dims.copy()
+    fixed = sorted(b.dims[b.dims <= 10].unique())
+    b["step"] = b.groupby("term").dims.rank(method="first").astype(int) - 1
+    labels = [str(d) for d in fixed] + [f"{target:.0%}"]
+    for col in ["group", "country"]:
+        st = b.groupby("step")[f"kmeans_AMI_{col}"].agg(["mean", "min", "max"])
+        a2.fill_between(st.index, st["min"], st["max"], color=LABEL_COLOURS[col], alpha=0.18, lw=0)
+        a2.plot(st.index, st["mean"], color=LABEL_COLOURS[col], marker="o", ms=3.5, lw=1.8,
+                label=LABEL_NAMES[col])
+    a2.set_xticks(range(len(labels)), labels)
+    a2.set_ylim(0, 1); a2.set_xlabel("Dimensions kept (last: enough for 80% of variance)")
+    a2.set_ylabel("AMI of k-means with label")
+    a2.set_title("Group vs country as dimensions are added", loc="left"); a2.legend(fontsize=7)
     _save(fig, path)
 
 

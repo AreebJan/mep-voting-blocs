@@ -126,6 +126,12 @@ GAMMA_SWEEP = [0.1, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
 N_PERMUTATIONS = 200           # shuffled-label baseline for NMI/ARI
 MIN_VOTES_POLICY = 150         # minimum contested votes per policy area / per MEP in it
 
+# SVD: keep enough dimensions to explain 80% of the variance of the vote matrix, and check
+# that the answer (group vs country) is the same with fewer. The 2-D map is only a picture.
+SVD_VARIANCE_TARGET = 0.80
+SVD_MAX_DIMS = 300            # dimensions plotted (80% needs 33 dims after 2019, 66-107 before)
+SVD_DIMS_CHECKED = (2, 3, 5, 10)
+
 # --- Frequent itemsets (RQ2) ----------------------------------------------------------
 # A national party enters a vote's basket if the majority of its MEPs who voted FOR or
 # AGAINST voted FOR. Parties with fewer than this many voting MEPs on that vote are
