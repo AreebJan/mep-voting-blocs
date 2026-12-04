@@ -7,7 +7,7 @@ import sys
 import random
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from algorithms.frequent_itemsets import apriori, pcy, brute_force
+from algorithms.frequent_itemsets import apriori, pcy, brute_force, pcy_multistage
 
 # Small textbook-style example: 8 baskets of items a-f
 TOY = [set("abc"), set("abd"), set("acd"), set("abcd"), set("be"), set("bce"),
@@ -76,6 +76,22 @@ def test_nothing_frequent():
 def test_pcy_is_deterministic():
     b = random_baskets()
     assert _frequent(pcy(b, 0.2, n_buckets=101)) == _frequent(pcy(b, 0.2, n_buckets=101))
+
+
+# --- Multistage PCY (our modification) --------------------------------------------
+def test_multistage_matches_brute_force():
+    b = random_baskets(seed=3)
+    for f in (pcy_multistage,):
+        for s in (0.1, 0.2):
+            for nb in (3, 101, 1009):
+                assert _frequent(f(b, s, n_buckets=nb, max_size=3)) == brute_force(b, s, max_size=3), (f.__name__, s, nb)
+
+
+def test_multistage_never_more_candidates_than_pcy():
+    b = random_baskets()
+    _, sp = pcy(b, 0.2, n_buckets=101, max_size=2)
+    _, sm = pcy_multistage(b, 0.2, n_buckets=101, max_size=2)
+    assert sm["candidates"][2] <= sp["candidates"][2]
 
 
 if __name__ == "__main__":

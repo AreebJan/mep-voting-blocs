@@ -170,7 +170,7 @@ def group_memberships():
 
 # --- Policy areas and overview ---------------------------------------------------------
 def add_topics(d):
-    """vote_topics for community_detection.policy_areas: OEIL subjects (HowTheyVote) and VoteWatch's
+    """vote_topics for analysis.factions (policy area of each vote): OEIL subjects (HowTheyVote) and VoteWatch's
     policy areas, with `topic` as text so both fit in one column."""
     htv = pd.read_parquet(PROC / "vote_topics.parquet")
     htv = htv.assign(topic=htv.topic.astype(str), source="OEIL subject")

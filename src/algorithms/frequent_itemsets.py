@@ -213,3 +213,79 @@ def pcy(baskets, min_support, n_buckets=100_003, max_size=2):
 
     stats["time_s"] = time.perf_counter() - t0
     return _decode(result, items), stats
+
+
+# --- Multistage PCY (our modification) -----------------------------------------------------
+# PCY lets a pair through whenever its bucket is frequent; many rare pairs share a bucket
+# with frequent ones and are counted for nothing (false candidates). Multistage PCY adds a
+# pass: pairs that survived the first table are rehashed, with an independent hash, into a
+# second full-size table, and a pair is counted only if its bucket is frequent in both.
+# Same itemsets as A-priori and PCY (tests/test_frequent_items.py); analysis/
+# modifications.py measures how many false candidates it removes.
+def _hash_pairs_2(i, j, n_buckets):
+    """Second, independent hash for multistage PCY."""
+    return (i * 2_000_003 + j * 1_999_993 + 11) % n_buckets
+
+
+def _pcy_pass2(encoded, frequent_items, keep_fn, n_items, threshold, max_size,
+               stats, result, extra_bytes):
+    all_pairs = np.array(list(combinations(frequent_items, 2)), dtype=np.int64).reshape(-1, 2)
+    cands = all_pairs[keep_fn(all_pairs[:, 0], all_pairs[:, 1])]
+    stats["pairs_of_frequent_items"] = len(all_pairs)
+    stats["candidates"][2] = len(cands)
+    stats["memory_bytes"][2] = extra_bytes + 12 * len(cands)
+    counts = _count_candidates(encoded, cands, n_items)
+    frequent_pairs = []
+    for (i, j), n in zip(cands, counts):
+        if n >= threshold:
+            frequent_pairs.append((int(i), int(j)))
+            result[(int(i), int(j))] = int(n)
+    stats["frequent"][2] = len(frequent_pairs)
+    stats["passes"] += 1
+    _levels_from(frequent_pairs, 2, encoded, n_items, threshold, max_size, stats, result)
+
+
+def pcy_multistage(baskets, min_support, n_buckets=100_003, max_size=2):
+    """PCY plus an extra pass: pairs of frequent items whose first-table bucket is
+    frequent are rehashed into a second full-size table with another hash; a candidate
+    must be frequent in both bitmaps."""
+    t0 = time.perf_counter()
+    threshold = _threshold(min_support, len(baskets))
+    items, encoded = _encode(baskets)
+    n_items = len(items)
+    stats = dict(candidates={}, frequent={}, memory_bytes={}, passes=1, n_buckets=n_buckets)
+    item_counts = _count_items(encoded, n_items)
+    b1 = np.zeros(n_buckets, dtype=np.int64)
+    for ids in encoded:
+        if len(ids) < 2:
+            continue
+        a, b = np.triu_indices(len(ids), k=1)
+        np.add.at(b1, _hash_pairs(ids[a], ids[b], n_buckets), 1)
+    frequent_items = [i for i in range(n_items) if item_counts[i] >= threshold]
+    is_freq = np.zeros(n_items, bool); is_freq[frequent_items] = True
+    result = {(i,): int(item_counts[i]) for i in frequent_items}
+    stats["candidates"][1] = n_items
+    stats["frequent"][1] = len(frequent_items)
+    stats["memory_bytes"][1] = 4 * n_items + 4 * n_buckets
+    if max_size >= 2:
+        m1 = b1 >= threshold
+        # extra pass: rehash surviving pairs into a second table
+        b2 = np.zeros(n_buckets, dtype=np.int64)
+        for ids in encoded:
+            ids = ids[is_freq[ids]]
+            if len(ids) < 2:
+                continue
+            a, b = np.triu_indices(len(ids), k=1)
+            i, j = ids[a], ids[b]
+            ok = m1[_hash_pairs(i, j, n_buckets)]
+            np.add.at(b2, _hash_pairs_2(i[ok], j[ok], n_buckets), 1)
+        stats["passes"] += 1
+        stats["memory_bytes"]["rehash"] = int(np.ceil(n_buckets / 8)) + 4 * n_buckets
+        m2 = b2 >= threshold
+        stats["frequent_bucket_share"] = float(m1.mean())
+        stats["frequent_bucket_share_stage2"] = float(m2.mean())
+        keep = lambda i, j: m1[_hash_pairs(i, j, n_buckets)] & m2[_hash_pairs_2(i, j, n_buckets)]
+        _pcy_pass2(encoded, frequent_items, keep, n_items, threshold, max_size, stats,
+                   result, 2 * int(np.ceil(n_buckets / 8)))
+    stats["time_s"] = time.perf_counter() - t0
+    return _decode(result, items), stats

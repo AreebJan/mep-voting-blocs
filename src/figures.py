@@ -1,4 +1,4 @@
-"""Report figures (static PNG, 300 dpi). Each group keeps the same colour in every figure
+"""Report figures (static PNG, 300 dpi), written to results/final/figures by the notebook. Each group keeps the same colour in every figure
 and every term; group names are written on the plots so colour is never the only cue."""
 import numpy as np
 import pandas as pd
@@ -32,121 +32,6 @@ plt.rcParams.update({
     "axes.titlesize": 10, "axes.titlecolor": INK, "legend.frameon": False,
     "savefig.dpi": 300, "savefig.bbox": "tight",
 })
-
-
-def svd_maps(maps, path=None):
-    """maps: {term: (coords, labels_df, explained)}"""
-    fig, axes = plt.subplots(1, len(maps), figsize=(3.6 * len(maps), 3.4))
-    for ax, (term, (c, lab, ex)) in zip(np.atleast_1d(axes), maps.items()):
-        g = lab.group.to_numpy()
-        order = ["NI"] + [x for x in GROUP_COLOURS if x != "NI"]
-        for grp in order:
-            m = g == grp
-            if m.any():
-                ax.scatter(c[m, 0], c[m, 1], s=9, color=GROUP_COLOURS[grp], alpha=0.75,
-                           linewidths=0.3, edgecolors="white", label=GROUP_NAMES[grp])
-        groups = list(np.unique(g))
-        pos = np.array([[np.median(c[g == x, 0]), np.median(c[g == x, 1])] for x in groups])
-        for grp, (x, y) in zip(groups, _repel(pos, c)):
-            ax.annotate(GROUP_NAMES[grp], (x, y), fontsize=7.5, color=INK, ha="center",
-                        va="center", weight="bold",
-                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
-        ax.margins(x=0.12, y=0.06)
-        ax.set_title(f"Term {term}  ({ex[0]:.0%} + {ex[1]:.0%} of variance)", loc="left")
-        ax.set_xlabel("Dimension 1")
-        ax.set_ylabel("Dimension 2")
-        ax.set_xticks([]); ax.set_yticks([])
-    _save(fig, path)
-
-
-def resolution_sweep(sweeps, path=None):
-    """sweeps: {term: DataFrame from community_detection.resolution_sweep}"""
-    fig, axes = plt.subplots(1, len(sweeps), figsize=(3.6 * len(sweeps), 2.8), sharey=True)
-    for ax, (term, s) in zip(np.atleast_1d(axes), sweeps.items()):
-        ends = {col: s[f"AMI_{col}"].iloc[-1] for col in ["group", "party", "country"]}
-        ys = _spread(list(ends.values()), gap=0.07)
-        for (col, _), y in zip(ends.items(), ys):
-            ax.plot(s.gamma, s[f"AMI_{col}"], color=LABEL_COLOURS[col], lw=2,
-                    marker="o", ms=3.5, label=LABEL_NAMES[col])
-            ax.annotate(LABEL_NAMES[col], (s.gamma.iloc[-1], y), xytext=(5, 0),
-                        textcoords="offset points", va="center", fontsize=7.5, color=INK2,
-                        annotation_clip=False)
-        ax.axvline(1.0, color=AXIS, lw=0.8, ls="--")
-        ax.set_xscale("log")
-        ax.set_xticks([0.1, 0.3, 1, 3, 6]); ax.set_xticklabels(["0.1", "0.3", "1", "3", "6"])
-        ax2 = ax.secondary_xaxis("top")
-        ax2.set_xticks(s.gamma.iloc[::2]); ax2.set_xticklabels(s.n_communities.iloc[::2])
-        ax2.tick_params(labelsize=7, colors=INK2, length=0)
-        ax2.set_xlabel("communities found", fontsize=7.5, color=INK2)
-        ax.set_title(f"Term {term}", loc="left")
-        ax.set_xlabel("Resolution γ (log scale)")
-        ax.set_ylim(0, 1)
-        ax.set_xlim(0.08, 14)
-    np.atleast_1d(axes)[0].set_ylabel("AMI with label (0 = chance)")
-    _top_legend(fig, np.atleast_1d(axes)[0])
-    _save(fig, path)
-
-
-def policy_areas(tables, path=None):
-    """tables: {term: DataFrame from community_detection.policy_areas}; dot plot, AMI group vs country."""
-    tables = {k: v for k, v in tables.items()}
-    all_labels = sorted(set().union(*[set(t.label) for t in tables.values()]))
-    height = max(2.8, 0.2 * len(all_labels) + 1)
-    fig, axes = plt.subplots(1, len(tables), figsize=(3.6 * len(tables), height), sharey=True)
-    ypos = {lbl: i for i, lbl in enumerate(all_labels)}
-    for ax, (term, t) in zip(np.atleast_1d(axes), tables.items()):
-        t = t[~t.skipped.astype(bool)]
-        for col, mk in [("group", "o"), ("country", "s")]:
-            ax.scatter(t[f"AMI_{col}"], t.label.map(ypos), color=LABEL_COLOURS[col], s=28,
-                       marker=mk, label=LABEL_NAMES[col], zorder=3, edgecolors="white",
-                       linewidths=0.6)
-        for lbl in all_labels:
-            if lbl not in set(t.label):
-                ax.text(0.02, ypos[lbl], "too few votes (< 300)", fontsize=7, color=INK2,
-                        va="center")
-        for _, r in t.iterrows():
-            ax.plot([r.AMI_country, r.AMI_group], [ypos[r.label]] * 2, color=GRID, lw=1.5,
-                    zorder=2)
-        ax.set_title(f"Term {term}", loc="left")
-        ax.set_xlim(0, 1)
-        ax.set_xlabel("AMI with label (0 = chance)")
-        ax.set_yticks(range(len(all_labels)))
-        ax.set_yticklabels([_wrap(x) for x in all_labels], fontsize=7.5)
-    _top_legend(fig, np.atleast_1d(axes)[0])
-    _save(fig, path)
-
-
-def splits(tables, path=None):
-    """tables: {term: DataFrame from community_detection.splits_follow_nationality}"""
-    order = [g for g in ["GUE_NGL", "GREEN_EFA", "SD", "ALDE", "RENEW", "EPP", "UEN", "ECR",
-                         "IND_DEM", "EFD", "EFDD", "ITS", "ENF", "ID", "PFE", "ESN"]
-             if any(g in set(t.group) for t in tables.values())]
-    y_of = {g: i for i, g in enumerate(order[::-1])}
-    fig, axes = plt.subplots(1, len(tables), figsize=(3.6 * len(tables), 2.8), sharey=True)
-    for ax, (term, t) in zip(np.atleast_1d(axes), tables.items()):
-        t = t[t.group != "ALL (pooled)"]
-        y = t.group.map(y_of).to_numpy()
-        ax.barh(y + 0.2, t.together_same_party, height=0.38, color="#257de0",
-                label="same national party")
-        ax.barh(y - 0.2, t.together_different_party, height=0.38, color="#f47230",
-                label="different national party")
-        for g in order:
-            if g not in set(t.group):
-                ax.text(0.02, y_of[g], "not in this term", fontsize=7, color=INK2, va="center")
-        ax.set_yticks(range(len(order)))
-        ax.set_yticklabels([GROUP_NAMES[g] for g in order[::-1]], fontsize=7.5)
-        ax.set_xlim(0, 1)
-        ax.set_title(f"Term {term}", loc="left")
-        ax.set_xlabel("Share of pairs in the same community")
-        ax.grid(axis="y", visible=False)
-    _top_legend(fig, np.atleast_1d(axes)[0])
-    _save(fig, path)
-
-
-def _top_legend(fig, ax):
-    h, l = ax.get_legend_handles_labels()
-    fig.legend(h, l, loc="lower center", ncol=len(l), fontsize=7.5,
-               bbox_to_anchor=(0.5, 1.0))
 
 
 def _spread(ys, gap):
@@ -184,16 +69,6 @@ def _repel(pos, coords, fx=0.13, fy=0.07):
     return p
 
 
-def _wrap(s, n=24):
-    words, lines, cur = s.split(), [], ""
-    for w in words:
-        if len(cur) + len(w) + 1 > n and cur:
-            lines.append(cur); cur = w
-        else:
-            cur = (cur + " " + w).strip()
-    return "\n".join(lines + [cur])
-
-
 def _save(fig, path):
     fig.tight_layout()
     if path is not None:
@@ -201,221 +76,56 @@ def _save(fig, path):
     return fig
 
 
-def epp_pivot(by_half, power, path=None):
-    """Left: per half-year, how often the EPP sides with the right bloc when the blocs
-    disagree, and how often the right then wins. Right: share of votes each group could
-    flip on its own, term 9 vs term 10."""
-    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(7.4, 2.9), gridspec_kw=dict(width_ratios=[1.35, 1]))
-    h = by_half.reset_index(drop=True)
-    x = np.arange(len(h))
-    ax.plot(x, h.epp_with_right, color="#257de0", lw=2, marker="o", ms=3.5,
-            label="EPP sides with the right bloc")
-    ax.plot(x, h.right_wins_when_epp_joins, color="#f47230", lw=2, marker="o", ms=3.5,
-            label="...and the right then wins")
-    split = int(np.argmax(h.term.to_numpy() == 10))
-    ax.axvline(split - 0.5, color=AXIS, lw=0.8, ls="--")
-    ax.text(split - 0.4, 0.97, "2024 election", fontsize=7, color=INK2, va="top")
-    ax.set_xticks(x[::2]); ax.set_xticklabels(h.half.iloc[::2], rotation=45, ha="right", fontsize=7)
-    ax.set_ylim(0, 1); ax.set_ylabel("Share of votes where left\nand right blocs disagree")
-    ax.set_title("EPP choices and their effect", loc="left")
-    ax.legend(loc="lower left", fontsize=7)
-
-    p = (power[power.group != "ESN"].set_index("group")
-         [["pivotal_share_term9", "pivotal_share_term10"]].sort_values("pivotal_share_term10"))
-    y = np.arange(len(p))
-    ax2.barh(y + 0.2, p.pivotal_share_term9, height=0.38, color="#9dc8f7", label="Term 9")
-    ax2.barh(y - 0.2, p.pivotal_share_term10, height=0.38, color="#1b64be", label="Term 10")
-    names = {**GROUP_NAMES, "FAR": "ID / PfE"}
-    ax2.set_yticks(y); ax2.set_yticklabels([names.get(g, g) for g in p.index], fontsize=7.5)
-    ax2.set_xlabel("Share of votes the group could flip alone")
-    ax2.set_title("Voting power", loc="left")
-    ax2.grid(axis="y", visible=False)
-    ax2.legend(loc="lower right", fontsize=7)
-    _save(fig, path)
-
-
-def dimensionality(by_half, path=None):
-    h = by_half.dropna(subset=["dim1_share"]).reset_index(drop=True)
-    fig, ax = plt.subplots(figsize=(3.6, 2.6))
-    x = np.arange(len(h))
-    ax.errorbar(x, h.dim1_share, yerr=2 * h.dim1_sd, color="#257de0", lw=2, marker="o",
-                ms=3.5, capsize=0)
-    split = int(np.argmax(h.term.to_numpy() == 10))
-    ax.axvline(split - 0.5, color=AXIS, lw=0.8, ls="--")
-    ax.text(split - 0.4, 0.49, "2024 election", fontsize=7, color=INK2, va="top")
-    ax.set_xticks(x); ax.set_xticklabels(h.half, rotation=45, ha="right", fontsize=7)
-    ax.set_ylim(0.25, 0.5)
-    ax.set_ylabel("Variance on dimension 1")
-    ax.set_title("How one-dimensional is voting?", loc="left")
-    _save(fig, path)
-
-
-def winning_coalitions(mix, top=10, path=None):
-    """mix: group_mix from rq2.winning_party_coalitions. Which European groups the
-    frequent winning party coalitions (largest size) come from, term 9 vs term 10."""
-    m = mix.head(top).iloc[::-1]
-    names = {**GROUP_NAMES, "FAR": "ID/PfE"}
-    labels = [" + ".join(names.get(g, g) for g in s.split("+")) for s in m.groups]
-    y = np.arange(len(m))
-    fig, ax = plt.subplots(figsize=(6.2, 0.32 * len(m) + 1.2))
-    ax.barh(y + 0.2, m.share_term9, height=0.38, color="#b9d3f2", label="2019-24")
-    ax.barh(y - 0.2, m.share_term10, height=0.38, color="#257de0", label="2024-26")
-    ax.set_yticks(y, labels, fontsize=8)
-    ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
-    ax.set_xlabel("Share of frequent winning party coalitions (3 parties)")
-    ax.set_title("Which groups the winning national-party coalitions come from", loc="left")
-    ax.grid(axis="y", visible=False)
-    ax.legend(loc="lower right", fontsize=8)
+def svd_maps(maps, path=None):
+    """maps: {term: (coords, labels_df, explained)}, one panel per term."""
+    fig, axes = plt.subplots(1, len(maps), figsize=(3.6 * len(maps), 3.4))
+    for ax, (term, (c, lab, ex)) in zip(np.atleast_1d(axes), maps.items()):
+        g = lab.group.to_numpy()
+        order = ["NI"] + [x for x in GROUP_COLOURS if x != "NI"]
+        for grp in order:
+            m = g == grp
+            if m.any():
+                ax.scatter(c[m, 0], c[m, 1], s=9, color=GROUP_COLOURS[grp], alpha=0.75,
+                           linewidths=0.3, edgecolors="white", label=GROUP_NAMES[grp])
+        groups = list(np.unique(g))
+        pos = np.array([[np.median(c[g == x, 0]), np.median(c[g == x, 1])] for x in groups])
+        for grp, (x, y) in zip(groups, _repel(pos, c)):
+            ax.annotate(GROUP_NAMES[grp], (x, y), fontsize=7.5, color=INK, ha="center",
+                        va="center", weight="bold",
+                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
+        ax.margins(x=0.12, y=0.06)
+        ax.set_title(f"{TERM_NAMES[term]}  ({ex[0]:.0%} + {ex[1]:.0%} of variance)", loc="left")
+        ax.set_xlabel("Dimension 1")
+        ax.set_ylabel("Dimension 2")
+        ax.set_xticks([]); ax.set_yticks([])
     return _save(fig, path)
 
 
-# --- All five terms (2004-2026) ----------------------------------------------------------
 PAIR_ORDER = [("same group, same national party", "Same group,\nsame party"),
               ("same group, different country", "Same group,\ndifferent country"),
               ("different group, same country", "Different group,\nsame country"),
               ("different group, different country (baseline)", "Different group,\ndifferent country")]
 
 
-def communities_over_terms(main, pairs, path=None):
-    """Five terms. Left: AMI of the communities with group / party / country per term. Right: mean
-    agreement of MEP pairs by what they share, per term."""
-    import matplotlib.pyplot as plt
-    x = np.arange(len(ALL_TERMS))
-    fig, (a, b) = plt.subplots(1, 2, figsize=(10, 3.4), gridspec_kw={"width_ratios": [1, 1.6]})
-    for col in ["group", "party", "country"]:
-        y = [main[(main.term == t) & (main.label == col)].AMI.iloc[0] for t in ALL_TERMS]
-        a.plot(x, y, color=LABEL_COLOURS[col], lw=2, marker="o", ms=5)
-        a.annotate(LABEL_NAMES[col], (x[-1], y[-1]), xytext=(6, 0),
-                   textcoords="offset points", va="center", fontsize=8, color=INK2,
-                   annotation_clip=False)
-    a.axvline(2.5, color=AXIS, lw=0.8, ls="--")
-    a.text(2.5, 0.97, " HowTheyVote →", fontsize=7, color=INK2, va="top")
-    a.text(2.5, 0.97, "VoteWatch ", fontsize=7, color=INK2, va="top", ha="right")
-    a.set_xticks(x, [TERM_NAMES[t] for t in ALL_TERMS], fontsize=8)
-    a.set_ylim(0, 1); a.set_xlim(-0.3, len(ALL_TERMS) - 0.3)
-    a.set_ylabel("AMI with label (0 = chance)")
-    a.set_title("Which label do the voting communities follow?", loc="left")
+TERM_SHADES = ["#dbe8f8", "#b9d3f2", "#8bb8ec", "#5797e4", "#257de0"]
+
+
+
+def pair_agreement(pairs, path=None):
+    """Mean agreement of MEP pairs by what they share, per term."""
+    fig, b = plt.subplots(figsize=(5.2, 2.9))
     width = 0.8 / len(ALL_TERMS)
-    shades = ["#dbe8f8", "#b9d3f2", "#8bb8ec", "#5797e4", "#257de0"]
     for i, t in enumerate(ALL_TERMS):
         p = pairs[pairs.term == t].set_index("pair_type").mean_agreement
         vals = [p.get(k, np.nan) for k, _ in PAIR_ORDER]
         b.bar(np.arange(len(PAIR_ORDER)) + (i - (len(ALL_TERMS) - 1) / 2) * width, vals,
-              width=width * 0.95, color=shades[i], label=TERM_NAMES[t])
+              width=width * 0.95, color=TERM_SHADES[i], label=TERM_NAMES[t])
     b.set_xticks(np.arange(len(PAIR_ORDER)), [lbl for _, lbl in PAIR_ORDER], fontsize=7.5)
     b.set_ylim(0.4, 1.09); b.set_yticks(np.arange(0.4, 1.01, 0.1))
     b.set_ylabel("Mean agreement of MEP pairs")
     b.set_title("How often two MEPs vote the same way", loc="left")
-    b.legend(ncol=len(ALL_TERMS), fontsize=7, loc="upper right")
+    b.legend(ncol=len(ALL_TERMS), fontsize=6.5, loc="upper right")
     return _save(fig, path)
-
-
-def coalitions_over_terms(win_summary, pivot, power, path=None):
-    """Left: share of winning party pairs that cross group lines. Middle: when left and
-    right disagree, how often the EPP sides with the right, and how often the right wins
-    with / without it. Right: share of contested votes each group could flip alone."""
-    import matplotlib.pyplot as plt
-    x = np.arange(len(ALL_TERMS))
-    names = [TERM_NAMES[t] for t in ALL_TERMS]
-    fig, (a, b, c) = plt.subplots(1, 3, figsize=(13, 3.6))
-
-    w = win_summary[win_summary["size"] == 2].set_index("term").reindex(ALL_TERMS)
-    a.plot(x, w.cross_group, color=GROUP_COLOURS["EPP"], lw=2, marker="o", ms=5)
-    a.set_ylim(0, 1)
-    a.set_title("Winning party pairs that cross\ngroup lines", loc="left")
-    a.set_ylabel("Share of frequent winning pairs")
-
-    p = pivot[pivot.subset == "all contested votes"].set_index("term").reindex(ALL_TERMS)
-    for col, lab, colour in [("epp_with_right", "EPP sides\nwith right", INK),
-                             ("right_wins_when_epp_joins", "Right wins,\nEPP with it",
-                              GROUP_COLOURS["ECR"]),
-                             ("right_wins_when_epp_against", "Right wins,\nEPP against",
-                              GROUP_COLOURS["SD"])]:
-        b.plot(x, p[col], lw=2, marker="o", ms=5, color=colour)
-        b.annotate(lab, (x[-1], p[col].iloc[-1]), xytext=(6, 0), textcoords="offset points",
-                   va="center", fontsize=7, color=INK2, annotation_clip=False)
-    b.set_ylim(-0.02, 1)
-    b.set_title("Left and right blocs disagree:\nthe EPP decides", loc="left")
-    b.set_ylabel("Share of those votes")
-
-    pw = power.set_index("group")
-    lines = {"EPP": ["EPP"], "S&D": ["SD"], "ALDE / Renew": ["ALDE", "RENEW"],
-             "Greens/EFA": ["GREEN_EFA"], "ECR": ["ECR"]}
-    colours = {"EPP": "EPP", "S&D": "SD", "ALDE / Renew": "RENEW", "Greens/EFA": "GREEN_EFA",
-               "ECR": "ECR"}
-    ends = {}
-    for lab, gs in lines.items():
-        y = []
-        for t in ALL_TERMS:
-            vals = [pw.loc[g, f"pivotal_share_term{t}"] for g in gs
-                    if g in pw.index and pd.notna(pw.loc[g, f"pivotal_share_term{t}"])]
-            y.append(vals[0] if vals else np.nan)
-        y = np.array(y)
-        ok = ~np.isnan(y)
-        c.plot(x[ok], y[ok], lw=2, marker="o", ms=5, color=GROUP_COLOURS[colours[lab]])
-        ends[lab] = y[ok][-1]
-    for (lab, y_end), y_lab in zip(ends.items(), _spread(list(ends.values()), 0.035)):
-        c.annotate(lab, (x[-1], y_end), xytext=(x[-1] + 0.15, y_lab), textcoords="data",
-                   va="center", fontsize=7, color=INK2, annotation_clip=False)
-    c.set_ylim(0, None)
-    c.set_title("Votes a group could flip by\nswitching sides alone", loc="left")
-    c.set_ylabel("Share of contested votes")
-    for ax in (a, b, c):
-        ax.set_xticks(x, names, fontsize=7.5, rotation=0)
-        ax.set_xlim(-0.3, len(ALL_TERMS) - 0.3)
-        ax.axvline(2.5, color=AXIS, lw=0.8, ls="--")
-    return _save(fig, path)
-
-
-def switchers_over_terms(terms_table, path=None):
-    """AUC per term with its cluster-bootstrap 95% CI; 0.5 = switchers vote like stayers."""
-    import matplotlib.pyplot as plt
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), sharey=True)
-    titles = {"leave": "Leavers: disloyal to their group before leaving?",
-              "join": "Joiners: already voting with their future group?"}
-    x = np.arange(len(ALL_TERMS))
-    for ax, test in zip(axes, ["leave", "join"]):
-        t = terms_table[terms_table.test == test].set_index("term").reindex(ALL_TERMS)
-        ok = t.AUC.notna().to_numpy()
-        ax.axhline(0.5, color=INK2, lw=0.8, ls=":")
-        ax.errorbar(x[ok], t.AUC[ok], yerr=[t.AUC[ok] - t.CI_low[ok], t.CI_high[ok] - t.AUC[ok]],
-                    fmt="o", color=GROUP_COLOURS["EPP"], capsize=3, lw=1.5, ms=6)
-        for xi, (auc, n) in enumerate(zip(t.AUC, t.events)):
-            if pd.notna(auc):
-                ax.annotate(f"n={int(n)}", (xi, 0.02), ha="center", fontsize=7, color=INK2)
-        ax.set_xticks(x, [TERM_NAMES[s] for s in ALL_TERMS], fontsize=8)
-        ax.set_xlim(-0.5, len(ALL_TERMS) - 0.5)
-        ax.axvline(2.5, color=AXIS, lw=0.8, ls="--")
-        ax.set_ylim(0, 1)
-        ax.set_title(titles[test], loc="left")
-    axes[0].set_ylabel("AUC vs stayers (0.5 = no difference)")
-    return _save(fig, path)
-
-
-def dimensionality_over_terms(dims, path=None):
-    import matplotlib.pyplot as plt
-    h = dims.dropna(subset=["dim1_share"]).reset_index(drop=True)
-    fig, ax = plt.subplots(figsize=(9, 3))
-    x = np.arange(len(h))
-    ax.errorbar(x, h.dim1_share, yerr=2 * h.dim1_sd, color=GROUP_COLOURS["EPP"], lw=2,
-                marker="o", ms=3.5, capsize=0)
-    for t in ALL_TERMS[1:]:
-        first = np.argmax(h.term.to_numpy() == t)
-        ax.axvline(first - 0.5, color=AXIS, lw=0.8, ls="--")
-    for t in ALL_TERMS:
-        idx = np.where(h.term.to_numpy() == t)[0]
-        if len(idx):
-            ax.text(idx.mean(), 0.53, TERM_NAMES[t], ha="center", fontsize=7.5,
-                    color=INK2)
-    ax.set_xticks(x[::2]); ax.set_xticklabels(h.half[::2], rotation=45, ha="right", fontsize=7)
-    ax.set_ylim(0.15, 0.55)
-    ax.set_ylabel("Variance on dimension 1")
-    ax.set_title("How one-dimensional is voting? (500 random contested votes per half-year)",
-                 loc="left")
-    return _save(fig, path)
-
-
-TERM_SHADES = ["#dbe8f8", "#b9d3f2", "#8bb8ec", "#5797e4", "#257de0"]
 
 
 def dimensions_needed(pa, ho, max_dim=15, path=None):
@@ -446,7 +156,7 @@ def dimensions_needed(pa, ho, max_dim=15, path=None):
 
 def residual_sweep(original, residual, path=None):
     """AMI of the communities with each label as more SVD dimensions are removed.
-    original: all_terms_main (k = 0); residual: signed-Louvain rows of the residual table.
+    original: the step-1 AMI table (k = 0); residual: the residual-communities table.
     Lines are the mean over the five terms, the band their range."""
     fig, ax = plt.subplots(figsize=(3.6, 2.8))
     names = {"group": "group", "party": "national party", "country": "country"}
@@ -499,4 +209,75 @@ def factions(summary, scores, path=None):
     b.set_yticks(y, list(names.values()), fontsize=7.5)
     b.set_xlim(0.4, 0.8); b.set_xlabel("AUC, leavers vs stayers (0.5 = no difference)")
     b.set_title("What sets leavers apart before they leave?", loc="left", fontsize=9)
+    return _save(fig, path)
+
+
+def voting_power(power, path=None):
+    """Share of contested votes each large group could flip by voting the other way as a
+    whole, per term (side question: who decides). ALDE and Renew are one line."""
+    fig, ax = plt.subplots(figsize=(3.6, 2.8))
+    x = np.arange(len(ALL_TERMS))
+    p = power.set_index("group")
+    lines = [("EPP", ["EPP"]), ("S&D", ["SD"]), ("ALDE / Renew", ["ALDE", "RENEW"]),
+             ("Greens/EFA", ["GREEN_EFA"])]
+    ends = {}
+    for name, codes in lines:
+        y = []
+        for t in ALL_TERMS:
+            v = [p.loc[c, f"pivotal_share_term{t}"] for c in codes
+                 if c in p.index and not np.isnan(p.loc[c, f"pivotal_share_term{t}"])]
+            y.append(v[0] if v else np.nan)
+        colour = GROUP_COLOURS[codes[-1]]
+        ax.plot(x, y, color=colour, lw=2.2 if name == "EPP" else 1.5, marker="o", ms=4)
+        ends[name] = (y[-1], colour)
+    for (name, (_, colour)), yy in zip(ends.items(), _spread([v for v, _ in ends.values()], gap=0.05)):
+        ax.annotate(name, (x[-1], yy), xytext=(6, 0), textcoords="offset points", va="center",
+                    fontsize=7.5, color=INK2, annotation_clip=False)
+    ax.set_xticks(x, [TERM_NAMES[t] for t in ALL_TERMS], fontsize=7.5)
+    ax.set_ylim(0, 0.7)
+    ax.set_ylabel("Share of contested votes\nthe group could flip alone")
+    ax.set_title("Who decides contested votes?", loc="left", fontsize=9)
+    return _save(fig, path)
+
+
+def verification(robust, signed_vs_pos, pcy, fac_summary, path=None):
+    """Four checks in one figure (appendix). A: AMI of every robustness run per label.
+    B: held-out contrast, positive-only vs signed Louvain at equal size, one point per split
+    (below the diagonal = positive-only better). C: false candidate pairs of A-priori, PCY
+    and multistage PCY (log scale). D: share of breakaways that flip the result vs the
+    random-vote placebo."""
+    fig, ((a, b), (c, d)) = plt.subplots(2, 2, figsize=(7.4, 5.6))
+    rng = np.random.default_rng(0)
+    for i, col in enumerate(["group", "party", "country"]):
+        y = robust[f"AMI_{col}"].to_numpy()
+        a.scatter(i + rng.uniform(-0.15, 0.15, len(y)), y, s=12, color=LABEL_COLOURS[col], alpha=0.8)
+    a.set_xticks(range(3), [LABEL_NAMES[c] for c in ["group", "party", "country"]], fontsize=7.5)
+    a.set_ylim(0, 1); a.set_ylabel("AMI (0 = chance)")
+    a.set_title(f"A. Robustness: {len(robust)} runs (k, with/without NI)", loc="left", fontsize=8.5)
+
+    w = signed_vs_pos.pivot_table(index=["term", "split"], columns="method", values="heldout_contrast")
+    b.scatter(w["positive edges only"], w["signed, matched size"], s=16, color="#257de0")
+    lo, hi = w.min().min() - 0.02, w.max().max() + 0.02
+    b.plot([lo, hi], [lo, hi], color=AXIS, lw=0.8, ls="--")
+    b.set_xlim(lo, hi); b.set_ylim(lo, hi)
+    b.set_xlabel("Positive-only Louvain"); b.set_ylabel("Signed Louvain (equal size)")
+    b.set_title("B. Fit on unseen votes (within - between)", loc="left", fontsize=8.5)
+
+    p = pcy.assign(kind=np.where(pcy.baskets.str.startswith("FOR"), "dense (FOR)", "sparse (rebels)"))
+    m = p.groupby(["kind", "algorithm"]).false_candidates.mean().unstack()
+    algos = ["A-priori", "PCY", "multistage PCY"]
+    shades = ["#b9d3f2", "#5797e4", "#257de0"]
+    x = np.arange(len(m))
+    for j, (al, sh) in enumerate(zip(algos, shades)):
+        c.bar(x + (j - 1) * 0.26, m[al].clip(lower=1), 0.26, color=sh, label=al)
+    c.set_yscale("log"); c.set_xticks(x, m.index, fontsize=7.5)
+    c.set_ylabel("False candidate pairs (mean)"); c.legend(fontsize=6.5)
+    c.set_title("C. Same itemsets, fewer false candidates", loc="left", fontsize=8.5)
+
+    xt = np.arange(len(fac_summary))
+    d.bar(xt - 0.2, fac_summary.share_breakaways_decisive, 0.4, color="#257de0", label="real breakaways")
+    d.bar(xt + 0.2, fac_summary.share_decisive_placebo, 0.4, color="#c2c2c2", label="placebo (random vote)")
+    d.set_xticks(xt, [TERM_NAMES[t] for t in fac_summary.term], fontsize=7)
+    d.set_ylabel("Share that flips the result"); d.legend(fontsize=6.5)
+    d.set_title("D. Decisive breakaways vs placebo", loc="left", fontsize=8.5)
     return _save(fig, path)

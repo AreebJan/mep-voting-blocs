@@ -1,7 +1,7 @@
 """Checks the merged 2004-2026 dataset built by data_sources/merged.py.
 
 Run from the repo root:   python src/prepare_data.py verify
-Prints every check and writes results/tables/merged_verification.csv (check, value,
+Prints every check and writes results/final/tables/data_checks.csv (check, value,
 threshold, ok). Exits with code 1 if any check fails.
 
 What is checked
@@ -26,7 +26,7 @@ from config import EP_TERM_STARTS, EP_GROUP_CODES, HTV_START
 from data_sources.merged import load_merged
 from data_sources.ep_api import load_history, on_date, HISTORY
 
-OUT = ROOT / "results" / "tables" / "merged_verification.csv"
+OUT = ROOT / "results" / "final" / "tables" / "data_checks.csv"
 
 # Group lifetimes (first and last day the group existed), with a few days' slack in the
 # check. Groups not listed (EPP, SD, GREEN_EFA, GUE_NGL, NI) existed throughout.
@@ -315,8 +315,9 @@ def main():
     ep9_overlap()
 
     r = pd.DataFrame(results)
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     r.to_csv(OUT, index=False)
-    print(f"\n{r.ok.sum()} of {len(r)} checks passed; written to {OUT.relative_to(OUT.parents[2])}")
+    print(f"\n{r.ok.sum()} of {len(r)} checks passed; written to {OUT.relative_to(OUT.parents[3])}")
     if not r.ok.all():
         print("FAILED:", r.check[~r.ok].tolist())
         sys.exit(1)

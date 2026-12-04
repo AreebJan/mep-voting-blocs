@@ -9,7 +9,7 @@ group-history  dated group and party memberships of every MEP from the EP open-d
                (~20 min the first time, cached in data/raw/ep_api/)
 merged         build data/processed/merged_*.parquet, 2004-2026; needs the VoteWatch
                export in data/raw/<config.VOTEWATCH_DIR>/ and the group history (~5 min)
-verify         check the merged data; writes results/tables/merged_verification.csv
+verify         check the merged data; writes results/final/tables/data_checks.csv
 """
 import sys
 

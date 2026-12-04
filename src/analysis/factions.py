@@ -1,20 +1,20 @@
-"""Steps 3-5 of the chain that starts with the SVD map (steps 1-2: analysis/dimensionality.py
-and analysis/residual_graph.py).
+"""Steps 4-6 of the chain (steps 1-3: analysis/communities.py, the SVD in
+analysis/dimensionality.py and analysis/residual_graph.py).
 
-Step 2 found that, beneath the main SVD dimensions, groups split into factions that are
-mostly national delegations. Here we follow those factions:
+Step 3 found that, beneath the main SVD dimensions, groups split into factions that are
+mostly national delegations. Here we follow those factions (numbered as in the report):
 
-Step 3  Which issues make a faction break from its group? A faction is the members of one
+Step 4  Which issues make a faction break from its group? A faction is the members of one
         residual community inside one European group. On a vote, a faction "breaks away"
         if it is a minority of its group's voters and most of its voters vote against the
         majority of the rest of the group. One basket per contested vote holds the factions
         that broke away plus the vote's policy areas; our A-priori finds frequent
         {faction, policy area} pairs and {faction, faction, policy area} triples, which we
         read as rules with confidence and lift (1 = no link).
-Step 4  Do breakaways change results? For every breakaway, would the vote's result flip if
+Step 5  Do breakaways change results? For every breakaway, would the vote's result flip if
         the faction's dissenters had voted with their group? (simple majority of FOR over
         AGAINST, as in analysis/voting_power.py)
-Step 5  Which kind of dissent comes before leaving a group? Like RQ3 (analysis/switcher_auc.py),
+Step 6  Which kind of dissent comes before leaving a group? Like RQ3 (analysis/switcher_auc.py),
         each leaver is compared with peers who stayed, on pre-switch votes only, with four
         scores: voting against the group (RQ3's score), distance from the group on SVD
         dimension 1 (ideology), dissimilarity to the group beneath the map (residuals), and
@@ -28,6 +28,7 @@ import scipy.sparse as sp
 from config import POSITIONS, MIN_PRE_SWITCH_VOTES, N_BOOTSTRAP, SEEDS, K
 from algorithms import frequent_itemsets as fi
 from analysis import residual_graph as rg
+from analysis.communities import best_of_seeds
 from analysis import switcher_auc as sw
 
 MIN_FACTION = 3          # a faction needs this many voters on a vote to count
@@ -59,7 +60,7 @@ def faction_labels(rec, comm_of):
     return names
 
 
-# --- Step 3: breakaways and rules -------------------------------------------------------------
+# --- Step 4: breakaways and rules -------------------------------------------------------------
 def breakaways(rec, comm_of, min_faction=MIN_FACTION):
     """One row per (vote, faction) that broke away. rec: term_records; comm_of: member_id ->
     residual community (MEPs not in the map are only counted in their group's totals)."""
@@ -110,7 +111,7 @@ def rules(br, names, topics, vote_ids, min_count=MIN_RULE_COUNT):
     return pd.DataFrame(out), baskets
 
 
-# --- Step 4: decisive breakaways -------------------------------------------------------------
+# --- Step 5: decisive breakaways -------------------------------------------------------------
 def decisive(rec, br):
     """For every breakaway: would the result flip if the dissenters had voted with their group?"""
     tot = rec.groupby("vote_id").pos.agg(F=lambda s: (s > 0).sum(), A=lambda s: (s < 0).sum())
@@ -144,7 +145,7 @@ def decisive_placebo(rec, br, n_draws=20, seed=0):
     return float(np.mean(flips))
 
 
-# --- Step 5: which dissent comes before leaving ---------------------------------------------
+# --- Step 6: which dissent comes before leaving ---------------------------------------------
 def _masked_matrix(r, events, min_votes):
     """Sparse MEP x vote matrix of one membership term with every switcher's votes after
     their first switch removed; MEPs with fewer than min_votes left are dropped."""
@@ -181,7 +182,7 @@ def switcher_scores(d, events, skip_clusters=(), k_dims=2, min_votes=MIN_PRE_SWI
         theta = (Xc @ Vt[0]) / np.maximum(O.mean(1), 1e-9)                 # dimension 1
         R, _ = rg.residuals(X, k=k_dims)
         sim = rg.residual_similarity(R, O)
-        comm, _ = rg.best_signed(rg.signed_knn(sim, k=K), seeds)
+        comm, _, _ = best_of_seeds(np.clip(rg.signed_knn(sim, k=K), 0, None), seeds=seeds)
         comm_of = pd.Series(comm, index=members)
         br = breakaways(rm.assign(country=""), comm_of)[["vote_id", "group", "comm"]].assign(hit=True)
         for e in ev_t.itertuples():
