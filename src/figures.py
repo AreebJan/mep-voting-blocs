@@ -413,3 +413,90 @@ def dimensionality_over_terms(dims, path=None):
     ax.set_title("How one-dimensional is voting? (500 random contested votes per half-year)",
                  loc="left")
     return _save(fig, path)
+
+
+TERM_SHADES = ["#dbe8f8", "#b9d3f2", "#8bb8ec", "#5797e4", "#257de0"]
+
+
+def dimensions_needed(pa, ho, max_dim=15, path=None):
+    """How many SVD dimensions the map needs. Left: each dimension's singular value
+    divided by what shuffled votes give (1 = no structure). Right: share of hidden votes
+    predicted correctly with k dimensions, with the 'MEP votes with own group' baseline."""
+    fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 2.8))
+    for i, t in enumerate(ALL_TERMS):
+        p = pa[(pa.term == t) & (pa.dim <= max_dim)]
+        a.plot(p.dim, p.ratio_to_shuffled, color=TERM_SHADES[i], lw=1.8, marker="o", ms=3,
+               label=TERM_NAMES[t])
+        h = ho[ho.term == t]
+        b.plot(h.k, h.accuracy, color=TERM_SHADES[i], lw=1.8, marker="o", ms=2.5)
+        gm = h.group_majority_accuracy.iloc[0]
+        b.plot([17.5, 20.5], [gm, gm], color=TERM_SHADES[i], lw=1.2, ls="--")
+    a.axhline(1, color=AXIS, lw=0.8, ls="--")
+    a.axvline(2.5, color=AXIS, lw=0.8)
+    a.set_xlabel("SVD dimension"); a.set_ylabel("Singular value / shuffled")
+    a.set_title("Strength of each dimension over shuffled votes", loc="left", fontsize=9)
+    a.set_xticks([1, 2, 3, 5, 10, 15])
+    b.axvline(2, color=AXIS, lw=0.8)
+    b.set_xlabel("Dimensions used (k)"); b.set_ylabel("Hidden votes predicted correctly")
+    b.set_title("Prediction of held-out votes (dashed: group label)", loc="left", fontsize=9)
+    b.set_xticks([0, 1, 2, 5, 10, 15, 20])
+    a.legend(fontsize=7, loc="upper right")
+    return _save(fig, path)
+
+
+def residual_sweep(original, residual, path=None):
+    """AMI of the communities with each label as more SVD dimensions are removed.
+    original: all_terms_main (k = 0); residual: signed-Louvain rows of the residual table.
+    Lines are the mean over the five terms, the band their range."""
+    fig, ax = plt.subplots(figsize=(3.6, 2.8))
+    names = {"group": "group", "party": "national party", "country": "country"}
+    ks = [0] + sorted(residual.k_dims.unique())
+    ends = {}
+    for col, lbl in names.items():
+        vals = [original[original.label == col].set_index("term").AMI.reindex(ALL_TERMS).to_numpy()]
+        for k in ks[1:]:
+            r = residual[(residual.k_dims == k) & (residual.label == lbl)]
+            vals.append(r.set_index("term").AMI.reindex(ALL_TERMS).to_numpy())
+        v = np.array(vals)
+        x = np.arange(len(ks))
+        ax.fill_between(x, v.min(1), v.max(1), color=LABEL_COLOURS[col], alpha=0.15, lw=0)
+        ax.plot(x, v.mean(1), color=LABEL_COLOURS[col], lw=2, marker="o", ms=4)
+        ends[col] = v.mean(1)[-1]
+    for (col, _), y in zip(ends.items(), _spread(list(ends.values()), gap=0.07)):
+        ax.annotate(LABEL_NAMES[col], (len(ks) - 1, y), xytext=(6, 0),
+                    textcoords="offset points", va="center", fontsize=7.5, color=INK2,
+                    annotation_clip=False)
+    ax.set_xticks(np.arange(len(ks)), ["none\n(original)"] + [str(k) for k in ks[1:]])
+    ax.set_xlabel("SVD dimensions removed before clustering")
+    ax.set_ylabel("AMI with label (0 = chance)")
+    ax.set_ylim(0, 1)
+    ax.set_title("What organises the votes beneath the map?", loc="left", fontsize=9)
+    return _save(fig, path)
+
+
+def factions(summary, scores, path=None):
+    """Steps 4-5 of the chain. Left: share of contested votes with a faction breaking
+    away, and share decided by one (with the random-vote placebo). Right: AUC of four
+    pre-switch scores for leavers against peers who stayed, with 95% cluster-bootstrap
+    intervals."""
+    fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 2.6), gridspec_kw={"width_ratios": [1.2, 1]})
+    x = np.arange(len(summary))
+    a.bar(x - 0.2, summary.share_votes_with_breakaway, 0.4, color="#b9d3f2",
+          label="a faction breaks away")
+    a.bar(x + 0.2, summary.share_votes_decided_by_breakaway, 0.4, color="#257de0",
+          label="a breakaway decides the result")
+    a.set_xticks(x, [TERM_NAMES[t] for t in summary.term], fontsize=7.5)
+    a.set_ylabel("Share of contested votes"); a.set_ylim(0, 1)
+    a.set_title("Factions break away often, rarely decisively", loc="left", fontsize=9)
+    a.legend(fontsize=7, loc="upper right")
+    names = {"against_group": "Votes against group (RQ3)", "ideology_distance": "Distance on dimension 1",
+             "residual_distance": "Distance beneath the map", "faction_breakaway": "Faction breaks away"}
+    s = scores.set_index("test").loc[list(names)]
+    y = np.arange(len(s))[::-1]
+    b.errorbar(s.AUC, y, xerr=[s.AUC - s.CI_low, s.CI_high - s.AUC], fmt="o", color="#257de0",
+               ecolor="#8bb8ec", capsize=3, ms=5)
+    b.axvline(0.5, color=AXIS, lw=0.8, ls="--")
+    b.set_yticks(y, list(names.values()), fontsize=7.5)
+    b.set_xlim(0.4, 0.8); b.set_xlabel("AUC, leavers vs stayers (0.5 = no difference)")
+    b.set_title("What sets leavers apart before they leave?", loc="left", fontsize=9)
+    return _save(fig, path)

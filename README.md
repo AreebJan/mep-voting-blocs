@@ -54,7 +54,8 @@ Tests for our own implementations (both compare against a reference):
 
 ```bash
 python tests/test_frequent_items.py   # A-priori and PCY vs brute force
-python tests/test_louvain.py          # Louvain vs networkx on known graphs
+python tests/test_louvain.py          # Louvain vs networkx on known graphs; signed Louvain on planted signed graphs
+python tests/test_factions.py         # faction breakaways and decisive votes on a small made-up parliament
 ```
 
 ## Layout
@@ -78,6 +79,9 @@ The code is organised by method; the notebook and the report by research questio
 | `src/analysis/community_detection.py` | Louvain validation, main comparison, national splits, resolution sweep, policy areas, robustness |
 | `src/analysis/evaluation.py` | NMI / AMI / ARI with shuffled-label baselines |
 | `src/analysis/ideal_points.py` | Separation on the SVD map, horseshoe check, dimensionality over time |
+| `src/analysis/dimensionality.py` | How many SVD dimensions carry signal: parallel analysis, held-out prediction, separation with more dimensions |
+| `src/analysis/residual_graph.py` | Residual graph (votes minus the first k SVD dimensions), clustered with our signed Louvain |
+| `src/analysis/factions.py` | Chain steps 3-5: factions that break from their group, the issues (A-priori rules), whether they decide votes, and which dissent comes before switching |
 | `src/analysis/itemset_mining.py` | Baskets, A-priori vs PCY, rebel factions, group coalitions, answer-key check |
 | `src/analysis/voting_power.py` | The EPP as pivot, voting power per group |
 | `src/analysis/switcher_auc.py` | Did group switchers vote differently before switching? (AUC, cluster bootstrap) |

@@ -1,0 +1,229 @@
+"""Steps 3-5 of the chain that starts with the SVD map (steps 1-2: analysis/dimensionality.py
+and analysis/residual_graph.py).
+
+Step 2 found that, beneath the main SVD dimensions, groups split into factions that are
+mostly national delegations. Here we follow those factions:
+
+Step 3  Which issues make a faction break from its group? A faction is the members of one
+        residual community inside one European group. On a vote, a faction "breaks away"
+        if it is a minority of its group's voters and most of its voters vote against the
+        majority of the rest of the group. One basket per contested vote holds the factions
+        that broke away plus the vote's policy areas; our A-priori finds frequent
+        {faction, policy area} pairs and {faction, faction, policy area} triples, which we
+        read as rules with confidence and lift (1 = no link).
+Step 4  Do breakaways change results? For every breakaway, would the vote's result flip if
+        the faction's dissenters had voted with their group? (simple majority of FOR over
+        AGAINST, as in analysis/voting_power.py)
+Step 5  Which kind of dissent comes before leaving a group? Like RQ3 (analysis/switcher_auc.py),
+        each leaver is compared with peers who stayed, on pre-switch votes only, with four
+        scores: voting against the group (RQ3's score), distance from the group on SVD
+        dimension 1 (ideology), dissimilarity to the group beneath the map (residuals), and
+        how often the MEP's faction broke away. Every switcher's votes after their switch
+        are removed before the SVD and the clustering, so no score sees the future.
+"""
+import warnings
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+from config import POSITIONS, MIN_PRE_SWITCH_VOTES, N_BOOTSTRAP, SEEDS, K
+from algorithms import frequent_itemsets as fi
+from analysis import residual_graph as rg
+from analysis import switcher_auc as sw
+
+MIN_FACTION = 3          # a faction needs this many voters on a vote to count
+MIN_RULE_COUNT = 20      # a rule needs this many votes behind it
+
+
+# --- Records -------------------------------------------------------------------------------
+def term_records(d, term):
+    """FOR/AGAINST records on the contested votes of one analysis term, dated group."""
+    V, mv = d["votes"], d["member_votes"]
+    v = V[(V.term == term) & V.contested]
+    x = mv[mv.vote_id.isin(v.vote_id) & mv.position.isin(POSITIONS)]
+    return pd.DataFrame({"vote_id": x.vote_id.to_numpy(), "member_id": x.member_id.to_numpy(),
+                         "group": x.group_code.astype(str).to_numpy(),
+                         "country": x.country_code.astype(str).to_numpy(),
+                         "pos": np.where(x.position.to_numpy() == "FOR", 1, -1)})
+
+
+def faction_labels(rec, comm_of):
+    """Readable name per (community, group), using the group each MEP had on the day of
+    each vote: group, main countries and the number of MEPs."""
+    x = rec[["member_id", "group", "country"]].drop_duplicates(["member_id", "group"])
+    x = x.assign(comm=x.member_id.map(comm_of)).dropna(subset=["comm"])
+    names = {}
+    for (c, g), y in x.groupby(["comm", "group"]):
+        top = y.country.value_counts()
+        ctry = top.index[0] if top.iloc[0] / len(y) >= 0.6 else "/".join(top.index[:2])
+        names[(int(c), g)] = f"{g}:{ctry}({len(y)})"
+    return names
+
+
+# --- Step 3: breakaways and rules -------------------------------------------------------------
+def breakaways(rec, comm_of, min_faction=MIN_FACTION):
+    """One row per (vote, faction) that broke away. rec: term_records; comm_of: member_id ->
+    residual community (MEPs not in the map are only counted in their group's totals)."""
+    r = rec[rec.group != "NI"].copy()
+    r["comm"] = r.member_id.map(comm_of)
+    gnet = r.groupby(["vote_id", "group"]).pos.agg(gnet="sum", gn="size")
+    f = r.dropna(subset=["comm"]).groupby(["vote_id", "group", "comm"]).pos.agg(fnet="sum", fn="size")
+    f = f.join(gnet).reset_index()
+    f["rest"] = np.sign(f.gnet - f.fnet)
+    f = f[(f.fn >= min_faction) & (f.fn <= 0.5 * f.gn) & (f.rest != 0)]
+    # dissenters = faction members voting against the rest of the group
+    f["dissent"] = np.where(f.rest > 0, (f.fn - f.fnet) / 2, (f.fn + f.fnet) / 2)
+    out = f[f.dissent > f.fn / 2].copy()
+    out["comm"] = out.comm.astype(int)
+    return out[["vote_id", "group", "comm", "fn", "dissent", "rest"]]
+
+
+def rules(br, names, topics, vote_ids, min_count=MIN_RULE_COUNT):
+    """Baskets per contested vote (factions that broke away + policy areas), mined with our
+    A-priori; returns {faction(s)} -> policy area rules with confidence and lift."""
+    tp = topics[topics.vote_id.isin(vote_ids)].dropna(subset=["label"])
+    items = {v: set() for v in vote_ids}
+    for row in br.itertuples():
+        items[row.vote_id].add("F|" + names[(row.comm, row.group)])
+    for row in tp.itertuples():
+        items[row.vote_id].add("T|" + row.label)
+    baskets = [frozenset(items[v]) for v in vote_ids]
+    freq, _ = fi.apriori(baskets, min_count, max_size=3)
+    n = len(baskets)
+    out = []
+    for s, c in freq.items():
+        fs = sorted(x for x in s if x.startswith("F|"))
+        ts = [x for x in s if x.startswith("T|")]
+        if len(ts) != 1 or not fs:
+            continue
+        lhs = frozenset(fs)
+        if lhs not in freq:
+            continue
+        conf = c / freq[lhs]
+        p_topic = freq[frozenset(ts)] / n
+        groups = [x[2:].split(":")[0] for x in fs]
+        countries = [x[2:].split(":")[1].split("(")[0] for x in fs]
+        out.append(dict(factions=" + ".join(x[2:] for x in fs), n_factions=len(fs),
+                        cross_group_same_country=len(fs) == 2 and groups[0] != groups[1]
+                        and bool(set(countries[0].split("/")) & set(countries[1].split("/"))),
+                        policy_area=ts[0][2:], votes=c, faction_breakaways=freq[lhs],
+                        confidence=conf, topic_share_all_votes=p_topic, lift=conf / p_topic))
+    return pd.DataFrame(out), baskets
+
+
+# --- Step 4: decisive breakaways -------------------------------------------------------------
+def decisive(rec, br):
+    """For every breakaway: would the result flip if the dissenters had voted with their group?"""
+    tot = rec.groupby("vote_id").pos.agg(F=lambda s: (s > 0).sum(), A=lambda s: (s < 0).sum())
+    b = br.join(tot, on="vote_id")
+    passed = b.F > b.A
+    # dissenters voted against `rest`; moving them to `rest` shifts F-A by 2*dissent*rest
+    F2 = b.F + np.where(b.rest > 0, b.dissent, -b.dissent)
+    A2 = b.A - np.where(b.rest > 0, b.dissent, -b.dissent)
+    b["decisive"] = (F2 > A2) != passed
+    return b
+
+
+def decisive_placebo(rec, br, n_draws=20, seed=0):
+    """Baseline for step 4: the same faction defection (same group, same number of
+    dissenters) placed on a random contested vote of the term. Share that would flip the
+    result. If real breakaways flip fewer votes, factions break ranks mainly when the
+    vote is not close."""
+    tot = rec.groupby("vote_id").pos.agg(F=lambda s: (s > 0).sum(), A=lambda s: (s < 0).sum())
+    gline = np.sign(rec[rec.group != "NI"].groupby(["vote_id", "group"]).pos.sum())
+    votes = tot.index.to_numpy()
+    rng = np.random.default_rng(seed)
+    flips = []
+    for _ in range(n_draws):
+        v = rng.choice(votes, len(br))
+        line = gline.reindex(list(zip(v, br.group))).to_numpy()
+        F, A = tot.F.reindex(v).to_numpy(), tot.A.reindex(v).to_numpy()
+        d = br.dissent.to_numpy()
+        ok = ~np.isnan(line) & (line != 0)
+        F2, A2 = F - line * d, A + line * d          # d members leave the group line
+        flips.append(((F2 > A2) != (F > A))[ok].mean())
+    return float(np.mean(flips))
+
+
+# --- Step 5: which dissent comes before leaving ---------------------------------------------
+def _masked_matrix(r, events, min_votes):
+    """Sparse MEP x vote matrix of one membership term with every switcher's votes after
+    their first switch removed; MEPs with fewer than min_votes left are dropped."""
+    first = events.groupby("member_id").date.min()
+    cut = r.member_id.map(first)
+    keep = cut.isna() | (r.timestamp < cut)
+    r = r[keep]
+    n = r.groupby("member_id").size()
+    r = r[r.member_id.isin(n[n >= min_votes].index)]
+    members = np.sort(r.member_id.unique()); votes = np.sort(r.vote_id.unique())
+    mi = pd.Series(np.arange(len(members)), index=members)
+    vi = pd.Series(np.arange(len(votes)), index=votes)
+    X = sp.csr_matrix((r.pos.astype(float).to_numpy(),
+                       (mi[r.member_id].to_numpy(), vi[r.vote_id].to_numpy())),
+                      shape=(len(members), len(votes)))
+    return X, members, r
+
+
+def switcher_scores(d, events, skip_clusters=(), k_dims=2, min_votes=MIN_PRE_SWITCH_VOTES,
+                    seeds=SEEDS, n_boot=N_BOOTSTRAP, seed=0):
+    """Leaving test with four pre-switch scores per leaver (higher = more different from
+    the group), each turned into an AUC against peers who stayed, as in RQ3."""
+    counted = events[~events.cluster.isin(skip_clusters)]
+    left = set(zip(counted.member_id, counted.origin))
+    rows = []
+    for term in sorted(events.term.unique()):
+        r, net = sw._term_records(d, term)
+        ev_t = events[events.term == term]
+        X, members, rm = _masked_matrix(r, ev_t, min_votes)
+        idx = pd.Series(np.arange(len(members)), index=members)
+        Xd = X.toarray()
+        Xc, O, _ = rg._centre(Xd)
+        _, _, Vt = np.linalg.svd(Xc, full_matrices=False)
+        theta = (Xc @ Vt[0]) / np.maximum(O.mean(1), 1e-9)                 # dimension 1
+        R, _ = rg.residuals(X, k=k_dims)
+        sim = rg.residual_similarity(R, O)
+        comm, _ = rg.best_signed(rg.signed_knn(sim, k=K), seeds)
+        comm_of = pd.Series(comm, index=members)
+        br = breakaways(rm.assign(country=""), comm_of)[["vote_id", "group", "comm"]].assign(hit=True)
+        for e in ev_t.itertuples():
+            if e.cluster in skip_clusters or e.origin in sw.NOT_A_GROUP or e.member_id not in idx:
+                continue
+            w = r[(r.timestamp < e.date) & (r.group == e.origin)]
+            ids = [m for m in w.member_id.unique()
+                   if m in idx and (m == e.member_id or (m, e.origin) not in left)]
+            w = w[w.member_id.isin(ids)]
+            n = w.groupby("member_id").size()
+            ok = [m for m in n[n >= min_votes].index]
+            if e.member_id not in ok or len(ok) < 3:
+                continue
+            w = w[w.member_id.isin(ok)]
+            peers = [m for m in ok if m != e.member_id]
+            # 1. voting against the group (RQ3's leave score)
+            x = w.merge(net[net.group == e.origin][["vote_id", "net"]], on="vote_id")
+            x = x.assign(maj=np.sign(x.net - x.pos))
+            x = x[x.maj != 0]
+            s1 = (x.pos != x.maj).groupby(x.member_id).mean()
+            # 2. ideology: distance from the group's median on dimension 1
+            th = pd.Series(theta[idx[ok].to_numpy()], index=ok)
+            s2 = (th - th[peers].median()).abs()
+            # 3. beneath the map: 1 - mean residual similarity to the group's other members
+            ii = idx[ok].to_numpy()
+            S = sim[np.ix_(ii, ii)]
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                s3 = pd.Series(1 - np.nanmean(S, axis=1), index=ok)
+            # 4. faction: share of the MEP's pre-switch votes on which their faction broke away
+            h = w.assign(comm=w.member_id.map(comm_of).astype(int)).merge(
+                br, on=["vote_id", "group", "comm"], how="left")
+            s4 = h.hit.fillna(False).astype(float).groupby(h.member_id).mean()
+            row = dict(term=term, member_id=e.member_id, cluster=e.cluster, origin=e.origin,
+                       destination=e.destination, n_peers=len(peers))
+            for name, s in [("against_group", s1), ("ideology_distance", s2),
+                            ("residual_distance", s3), ("faction_breakaway", s4)]:
+                if e.member_id in s.index and s.drop(e.member_id).notna().any():
+                    row[f"{name}_auc"] = sw._auc(s[e.member_id], s.drop(e.member_id).dropna())
+            rows.append(row)
+    per_event = pd.DataFrame(rows)
+    summary = pd.DataFrame([sw._summarise(per_event, f"{c}_auc", n_boot, seed)
+                            for c in ["against_group", "ideology_distance", "residual_distance",
+                                      "faction_breakaway"]])
+    return per_event, summary

@@ -9,7 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import numpy as np
 import networkx as nx
 from sklearn.metrics import normalized_mutual_info_score as nmi
-from algorithms.louvain import louvain_from_scratch, modularity
+from algorithms.louvain import louvain_from_scratch, modularity, louvain_signed, signed_modularity
+from sklearn.metrics import adjusted_rand_score as ari
 
 
 def nx_labels(G, seed=0, gamma=1.0):
@@ -74,6 +75,57 @@ def test_isolated_node_stays_alone():
 def test_deterministic_for_a_seed():
     G, W, _ = planted()
     assert np.array_equal(louvain_from_scratch(W, seed=3), louvain_from_scratch(W, seed=3))
+
+
+# --- Signed Louvain (our extension; networkx has no signed version) --------------------
+def signed_planted(n_groups=4, size=25, p_pos_in=0.3, p_neg_out=0.1, noise=0.02, seed=1):
+    """Positive edges mostly inside groups, negative edges mostly between groups, plus
+    a few edges of the 'wrong' sign everywhere."""
+    rng = np.random.default_rng(seed)
+    n = n_groups * size
+    truth = np.repeat(np.arange(n_groups), size)
+    same = truth[:, None] == truth[None, :]
+    r = rng.random((n, n))
+    W = np.where(same & (r < p_pos_in), 1.0, 0.0)
+    W -= np.where(~same & (r < p_neg_out), 1.0, 0.0)
+    flip = rng.random((n, n)) < noise
+    W = np.where(flip & (W == 0), np.where(same, -1.0, 1.0), W)
+    W = np.triu(W, 1)
+    return W + W.T, truth
+
+
+def test_signed_equals_unsigned_without_negative_edges():
+    for seed in range(3):
+        G, W, _ = planted(seed=seed + 20)
+        assert np.array_equal(louvain_signed(W, seed=seed), louvain_from_scratch(W, seed=seed))
+        assert abs(signed_modularity(W, louvain_from_scratch(W, seed=seed))
+                   - modularity(W, louvain_from_scratch(W, seed=seed))) < 1e-12
+
+
+def test_signed_modularity_matches_definition():
+    W, truth = signed_planted(seed=5)
+    Wp, Wn = np.clip(W, 0, None), np.clip(-W, 0, None)
+    kp, kn = Wp.sum(1), Wn.sum(1)
+    expected = (W - (np.outer(kp, kp) / kp.sum() - np.outer(kn, kn) / kn.sum()))
+    expected = (expected * (truth[:, None] == truth[None, :])).sum() / (kp.sum() + kn.sum())
+    assert abs(signed_modularity(W, truth) - expected) < 1e-9
+
+
+def test_signed_finds_planted_communities():
+    for seed in range(3):
+        W, truth = signed_planted(seed=seed)
+        assert ari(truth, louvain_signed(W, seed=seed)) > 0.95
+
+
+def test_negative_edges_carry_information():
+    """With weak positive structure, the negative edges are what reveals the groups:
+    signed Louvain recovers them, Louvain on the positive edges alone does not."""
+    signed, positive_only = [], []
+    for seed in range(5):
+        W, truth = signed_planted(p_pos_in=0.06, p_neg_out=0.25, noise=0.0, seed=seed)
+        signed.append(ari(truth, louvain_signed(W, seed=seed)))
+        positive_only.append(ari(truth, louvain_from_scratch(np.clip(W, 0, None), seed=seed)))
+    assert np.mean(signed) > np.mean(positive_only) + 0.2, (np.mean(signed), np.mean(positive_only))
 
 
 if __name__ == "__main__":
